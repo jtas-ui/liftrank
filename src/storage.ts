@@ -1,12 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
-import type { Profile, Workout } from './types';
+import type { BodyweightEntry, Profile, Workout } from './types';
 
 const KEYS = {
   profile: 'liftrank.profile',
   workouts: 'liftrank.workouts',
   draft: 'liftrank.draft',
+  bodyweights: 'liftrank.bodyweights',
 } as const;
 
 const API_KEY_NAME = 'liftrank.anthropic-api-key';
@@ -34,17 +35,19 @@ async function write(key: string, value: unknown): Promise<void> {
 }
 
 export async function loadAll() {
-  const [profile, workouts, draft] = await Promise.all([
+  const [profile, workouts, draft, bodyweights] = await Promise.all([
     read<Profile>(KEYS.profile),
     read<Workout[]>(KEYS.workouts),
     read<Draft>(KEYS.draft),
+    read<BodyweightEntry[]>(KEYS.bodyweights),
   ]);
-  return { profile, workouts: workouts ?? [], draft };
+  return { profile, workouts: workouts ?? [], draft, bodyweights: bodyweights ?? [] };
 }
 
 export const saveProfile = (profile: Profile) => write(KEYS.profile, profile);
 export const saveWorkouts = (workouts: Workout[]) => write(KEYS.workouts, workouts);
 export const saveDraft = (draft: Draft | null) => write(KEYS.draft, draft);
+export const saveBodyweights = (entries: BodyweightEntry[]) => write(KEYS.bodyweights, entries);
 
 // The key lives in the iPhone keychain. The browser preview has no safe place for it, so there it
 // is only held in memory.

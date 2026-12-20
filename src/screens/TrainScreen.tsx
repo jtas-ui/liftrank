@@ -4,6 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { generateWorkout } from '../ai';
 import { shortDate } from '../Chart';
 import { EXERCISES, getExercise } from '../exercises';
+import { BAR, platesPerSide } from '../plates';
 import { plannedExercise } from '../progression';
 import type { Draft } from '../storage';
 import type { LoggedExercise, Profile, SetEntry, Workout } from '../types';
@@ -19,6 +20,8 @@ interface Props {
   apiKey: string | null;
   onDraft: (draft: Draft | null) => void;
   onFinish: () => void;
+  /** A set was just ticked off; starts the rest timer. */
+  onSetDone: (exerciseId: string) => void;
   onDelete: (id: string) => void;
   onOpenProfile: () => void;
 }
@@ -87,9 +90,24 @@ function StartWorkout({ profile, workouts, apiKey, onDraft, onDelete, onOpenProf
       {[...workouts]
         .sort((a, b) => b.date.localeCompare(a.date))
         .map((w) => (
-          <HistoryCard key={w.id} workout={w} profile={profile} onDelete={() => onDelete(w.id)} />
+          <HistoryCard
+            key={w.id}
+            workout={w}
+            profile={profile}
+            onDelete={() => onDelete(w.id)}
+            onRepeat={() => onDraft(repeatWorkout(w, workouts, profile))}
+          />
         ))}
     </>
+  );
+}
+
+/** Same exercises in the same order, with weights and reps moved on by the progression rules. */
+function repeatWorkout(workout: Workout, workouts: Workout[], profile: Profile): Draft {
+  const ids = [...new Set(workout.exercises.map((e) => e.exerciseId))];
+  return newDraft(
+    workout.title.replace(/ \(sample\)$/, ''),
+    ids.map((id) => plannedExercise(workouts, id, profile.unit)),
   );
 }
 
@@ -99,7 +117,12 @@ function describeSets(sets: SetEntry[], profile: Profile): string {
     .join(', ');
 }
 
-function HistoryCard({ workout, profile, onDelete }: { workout: Workout; profile: Profile; onDelete: () => void }) {
+function HistoryCard({ workout, profile, onDelete, onRepeat }: {
+  workout: Workout;
+  profile: Profile;
+  onDelete: () => void;
+  onRepeat: () => void;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <Card>
@@ -120,6 +143,7 @@ function HistoryCard({ workout, profile, onDelete }: { workout: Workout; profile
               <Body muted>{describeSets(e.sets, profile)}</Body>
             </View>
           ))}
+          <Button kind="secondary" label="Repeat this workout" onPress={onRepeat} />
           <ConfirmButton label="Delete workout" confirmLabel="Tap again to delete" onConfirm={onDelete} />
         </>
       )}
@@ -127,7 +151,7 @@ function HistoryCard({ workout, profile, onDelete }: { workout: Workout; profile
   );
 }
 
-function ActiveWorkout({ draft, profile, workouts, onDraft, onFinish }: Props & { draft: Draft }) {
+function ActiveWorkout({ draft, profile, workouts, onDraft, onFinish, onSetDone }: Props & { draft: Draft }) {
   const [picking, setPicking] = useState(false);
   const { workout } = draft;
   const doneCount = workout.exercises.reduce((n, e) => n + e.sets.filter((s) => s.done).length, 0);
@@ -145,7 +169,13 @@ function ActiveWorkout({ draft, profile, workouts, onDraft, onFinish }: Props & 
       <Title>{workout.title}</Title>
       {draft.summary && <Body muted>{draft.summary}</Body>}
       {workout.exercises.map((exercise, i) => (
-        <ExerciseCard key={`${exercise.exerciseId}-${i}`} exercise={exercise} profile={profile} onChange={(sets) => updateSets(i, sets)} />
+        <ExerciseCard
+          key={`${exercise.exerciseId}-${i}`}
+          exercise={exercise}
+          profile={profile}
+          onChange={(sets) => updateSets(i, sets)}
+          onSetDone={() => onSetDone(exercise.exerciseId)}
+        />
       ))}
       <Button kind="secondary" label="Add exercise" onPress={() => setPicking(true)} />
       <Button label="Finish workout" disabled={doneCount === 0} onPress={onFinish} />
@@ -178,14 +208,17 @@ function ActiveWorkout({ draft, profile, workouts, onDraft, onFinish }: Props & 
   );
 }
 
-function ExerciseCard({ exercise, profile, onChange }: {
+function ExerciseCard({ exercise, profile, onChange, onSetDone }: {
   exercise: LoggedExercise;
   profile: Profile;
   onChange: (sets: SetEntry[]) => void;
+  onSetDone: () => void;
 }) {
   const info = getExercise(exercise.exerciseId);
   const { sets } = exercise;
   const { unit } = profile;
+  const [showPlates, setShowPlates] = useState(false);
+  const heaviest = Math.max(...sets.map((s) => s.weightKg));
 
   const setWeight = (index: number, value: number | null) => {
     const weightKg = value === null ? 0 : fromUnit(value, unit);
@@ -236,7 +269,10 @@ function ExerciseCard({ exercise, profile, onChange }: {
               accessibilityLabel={`Set ${i + 1} done`}
               accessibilityState={{ checked: set.done, disabled: !ready }}
               disabled={!ready}
-              onPress={() => update(i, { done: !set.done })}
+              onPress={() => {
+                update(i, { done: !set.done });
+                if (!set.done) onSetDone();
+              }}
               style={[styles.check, set.done && ready && { backgroundColor: colors.good, borderColor: colors.good }, !ready && { opacity: 0.4 }]}
             >
               <Text style={styles.checkMark}>{set.done && ready ? '✓' : ''}</Text>
@@ -244,16 +280,36 @@ function ExerciseCard({ exercise, profile, onChange }: {
           </View>
         );
       })}
+      {showPlates && <PlateLine weightKg={heaviest} profile={profile} />}
       <View style={styles.wrap}>
         <Chip label="Add set" onPress={() => onChange([...sets, { ...sets[sets.length - 1], done: false }])} />
         <Chip label={sets.length > 1 ? 'Remove set' : 'Remove exercise'} onPress={() => onChange(sets.slice(0, -1))} />
+        {info.equipment === 'barbell' && heaviest > 0 && (
+          <Chip label="Plates" selected={showPlates} onPress={() => setShowPlates(!showPlates)} />
+        )}
       </View>
     </Card>
   );
 }
 
+function PlateLine({ weightKg, profile }: { weightKg: number; profile: Profile }) {
+  const { unit } = profile;
+  const load = platesPerSide(weightKg, unit);
+  const total = formatNumber(toUnit(weightKg, unit));
+  if (!load) return <Body>{total} {unit}: just the empty bar.</Body>;
+  return (
+    <View style={styles.plates}>
+      <Body>
+        {total} {unit} with a {BAR[unit]} {unit} bar. Each side: {load.perSide.map(formatNumber).join(' + ')}
+      </Body>
+      {load.leftover > 0 && <Body muted>That leaves {formatNumber(load.leftover)} {unit} per side that plates can't make.</Body>}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  plates: { backgroundColor: colors.raised, borderRadius: 10, padding: 12, gap: 4 },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44 },
   pickRow: {
     minHeight: 48,

@@ -6,7 +6,18 @@ import { fromUnit, toUnit } from '../units';
 
 const CM_PER_INCH = 2.54;
 
-export function ProfileScreen({ profile, hasApiKey, onSave, onSaveApiKey, hasSampleData, onLoadSampleData, onRemoveSampleData }: {
+export function ProfileScreen({
+  profile,
+  hasApiKey,
+  onSave,
+  onSaveApiKey,
+  hasSampleData,
+  onLoadSampleData,
+  onRemoveSampleData,
+  workoutCount,
+  onExport,
+  onRestore,
+}: {
   /** Null on first launch. */
   profile: Profile | null;
   hasApiKey: boolean;
@@ -15,6 +26,10 @@ export function ProfileScreen({ profile, hasApiKey, onSave, onSaveApiKey, hasSam
   hasSampleData: boolean;
   onLoadSampleData: () => void;
   onRemoveSampleData: () => void;
+  workoutCount: number;
+  onExport: () => Promise<void>;
+  /** Resolves to a message for the user, or null if they cancelled. */
+  onRestore: () => Promise<string | null>;
 }) {
   const [sex, setSex] = useState<Sex | null>(profile?.sex ?? null);
   const [unit, setUnit] = useState<Unit>(profile?.unit ?? 'lb');
@@ -81,6 +96,8 @@ export function ProfileScreen({ profile, hasApiKey, onSave, onSaveApiKey, hasSam
         {message && (message.error ? <ErrorText>{message.text}</ErrorText> : <Body>{message.text}</Body>)}
         <Button label={profile ? 'Save' : 'Continue'} onPress={save} />
       </Card>
+      {profile && <BackupCard workoutCount={workoutCount} onExport={onExport} onRestore={onRestore} />}
+      {!profile && <RestoreOnSetup onRestore={onRestore} />}
       {profile && <ApiKeyCard hasApiKey={hasApiKey} onSaveApiKey={onSaveApiKey} />}
       {profile && (
         <Card>
@@ -102,6 +119,61 @@ export function ProfileScreen({ profile, hasApiKey, onSave, onSaveApiKey, hasSam
         </Card>
       )}
     </>
+  );
+}
+
+type Status = { error: boolean; text: string } | null;
+
+function StatusText({ status }: { status: Status }) {
+  if (!status) return null;
+  return status.error ? <ErrorText>{status.text}</ErrorText> : <Body>{status.text}</Body>;
+}
+
+async function run(action: () => Promise<string | null>, setStatus: (s: Status) => void) {
+  try {
+    const text = await action();
+    if (text) setStatus({ error: false, text });
+  } catch (e) {
+    setStatus({ error: true, text: e instanceof Error ? e.message : 'Something went wrong.' });
+  }
+}
+
+function BackupCard({ workoutCount, onExport, onRestore }: {
+  workoutCount: number;
+  onExport: () => Promise<void>;
+  onRestore: () => Promise<string | null>;
+}) {
+  const [status, setStatus] = useState<Status>(null);
+  return (
+    <Card>
+      <Heading>Backup</Heading>
+      <Body muted>
+        Your {workoutCount} {workoutCount === 1 ? 'workout lives' : 'workouts live'} only on this phone. Save a backup to
+        Files or iCloud Drive now and then, so deleting the app never loses them.
+      </Body>
+      <Button
+        kind="secondary"
+        label="Save a backup"
+        onPress={() => run(async () => (await onExport(), null), setStatus)}
+      />
+      <ConfirmButton
+        label="Restore from a backup"
+        confirmLabel="Tap again: this replaces your current data"
+        onConfirm={() => run(onRestore, setStatus)}
+      />
+      <StatusText status={status} />
+    </Card>
+  );
+}
+
+function RestoreOnSetup({ onRestore }: { onRestore: () => Promise<string | null> }) {
+  const [status, setStatus] = useState<Status>(null);
+  return (
+    <Card>
+      <Body muted>Reinstalled the app? Restore your backup instead.</Body>
+      <Button kind="secondary" label="Restore from a backup" onPress={() => run(onRestore, setStatus)} />
+      <StatusText status={status} />
+    </Card>
   );
 }
 

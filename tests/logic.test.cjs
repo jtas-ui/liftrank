@@ -6,6 +6,10 @@ const progression = require('../.test-build/progression.js');
 const units = require('../.test-build/units.js');
 const ai = require('../.test-build/ai.js');
 const demo = require('../.test-build/demo.js');
+const backup = require('../.test-build/backup.js');
+const plates = require('../.test-build/plates.js');
+const rest = require('../.test-build/rest.js');
+const bodyweight = require('../.test-build/bodyweight.js');
 
 const LB = 2.2046226218;
 const lb = (v) => v / LB;
@@ -152,6 +156,64 @@ test('sample data gives a full rank for any profile and can be told apart from r
     assert.ok(progression.suggestNext(sample, 'bench', p.unit));
   }
   assert.equal(demo.isDemoWorkout(workout('bench', daysAgo(1), [100, 5])), false);
+});
+
+test('backup: a round trip keeps everything; the API key is never in it', () => {
+  const data = {
+    profile,
+    workouts: demo.makeDemoWorkouts(profile),
+    bodyweights: [{ date: new Date().toISOString(), weightKg: 80 }],
+  };
+  const text = backup.makeBackup(data);
+  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['app', 'bodyweights', 'exportedAt', 'profile', 'version', 'workouts']);
+  const restored = backup.readBackup(text);
+  assert.deepEqual(restored.profile, data.profile);
+  assert.deepEqual(restored.workouts, data.workouts);
+  assert.deepEqual(restored.bodyweights, data.bodyweights);
+  assert.equal(restored.skipped, 0);
+  assert.match(backup.backupFileName(new Date(2026, 0, 5)), /^LiftRank-backup-2026-01-05\.json$/);
+});
+
+test('backup: bad files get a clear message, damaged workouts are skipped', () => {
+  assert.throws(() => backup.readBackup('not json'), /not a LiftRank backup/);
+  assert.throws(() => backup.readBackup('{"app":"Other"}'), /not a LiftRank backup/);
+  assert.throws(() => backup.readBackup(JSON.stringify({ app: 'LiftRank', version: 99 })), /newer version/);
+  assert.throws(() => backup.readBackup(JSON.stringify({ app: 'LiftRank', version: 1, profile: { sex: 'x' } })), /damaged/);
+  const good = workout('bench', daysAgo(1), [100, 5]);
+  const result = backup.readBackup(JSON.stringify({
+    app: 'LiftRank', version: 1, profile,
+    workouts: [good, { id: 'x' }, { ...good, id: 'y', exercises: [{ exerciseId: 'moon-press', sets: [] }] }],
+  }));
+  assert.equal(result.workouts.length, 1);
+  assert.equal(result.skipped, 2);
+  assert.deepEqual(result.bodyweights, []);
+});
+
+test('plates: standard loads, the empty bar, and odd weights', () => {
+  assert.deepEqual(plates.platesPerSide(lb(225), 'lb'), { perSide: [45, 45], leftover: 0 });
+  assert.deepEqual(plates.platesPerSide(lb(185), 'lb'), { perSide: [45, 25], leftover: 0 });
+  assert.deepEqual(plates.platesPerSide(lb(140), 'lb'), { perSide: [45, 2.5], leftover: 0 });
+  assert.equal(plates.platesPerSide(lb(45), 'lb'), null);
+  assert.deepEqual(plates.platesPerSide(100, 'kg'), { perSide: [25, 15], leftover: 0 });
+  assert.deepEqual(plates.platesPerSide(lb(136), 'lb'), { perSide: [45], leftover: 0.5 });
+});
+
+test('rest: longer for heavy lifts, clock format', () => {
+  assert.equal(rest.restSecondsFor('squat'), 180);
+  assert.equal(rest.restSecondsFor('bench'), 150);
+  assert.equal(rest.restSecondsFor('lateral-raise'), 90);
+  assert.equal(rest.formatClock(90), '1:30');
+  assert.equal(rest.formatClock(4.2), '0:05');
+  assert.equal(rest.formatClock(-3), '0:00');
+});
+
+test('body weight: one entry per day, kept in date order', () => {
+  const day = (d, h) => new Date(2026, 11, d, h);
+  let entries = bodyweight.logWeight([], 80, day(10, 8));
+  entries = bodyweight.logWeight(entries, 79, day(12, 7));
+  entries = bodyweight.logWeight(entries, 78.5, day(12, 21));
+  assert.deepEqual(entries.map((e) => e.weightKg), [80, 78.5]);
+  assert.equal(new Date(entries[1].date).getHours(), 12);
 });
 
 test('the AI prompt contains history and is valid JSON plus the request', () => {

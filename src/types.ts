@@ -25,6 +25,12 @@ export interface LoggedExercise {
   note?: string;
 }
 
+export interface BodyweightEntry {
+  /** ISO timestamp at local noon of the day it was logged; one entry per day. */
+  date: string;
+  weightKg: number;
+}
+
 export interface Workout {
   id: string;
   /** ISO timestamp. */

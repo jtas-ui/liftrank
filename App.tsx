@@ -2,15 +2,21 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect, useMemo, useState } from 'react';
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { makeBackup, readBackup } from './src/backup';
+import { pickBackupFile, shareBackupFile } from './src/backupFile';
+import { logWeight } from './src/bodyweight';
 import { isDemoWorkout, makeDemoWorkouts } from './src/demo';
 import { computeStanding, type Standing } from './src/ranks';
 import { RankBadge } from './src/RankBadge';
+import { restSecondsFor } from './src/rest';
+import { cancelRestAlert, scheduleRestAlert } from './src/restAlert';
+import { RestTimerBar, type RestState } from './src/RestTimer';
 import { ProfileScreen } from './src/screens/ProfileScreen';
 import { ProgressScreen } from './src/screens/ProgressScreen';
 import { RankScreen } from './src/screens/RankScreen';
 import { TrainScreen } from './src/screens/TrainScreen';
 import * as storage from './src/storage';
-import type { Profile, Workout } from './src/types';
+import type { BodyweightEntry, Profile, Workout } from './src/types';
 import { Body, Button, colors } from './src/ui';
 
 const TABS = ['Rank', 'Train', 'Progress', 'Profile'] as const;
@@ -30,6 +36,8 @@ export default function App() {
   const [apiKey, setApiKey] = useState<string | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [saveFailed, setSaveFailed] = useState(false);
+  const [bodyweights, setBodyweights] = useState<BodyweightEntry[]>([]);
+  const [rest, setRest] = useState<RestState | null>(null);
 
   useEffect(() => {
     (async () => {
@@ -37,6 +45,7 @@ export default function App() {
       setProfile(data.profile);
       setWorkouts(data.workouts);
       setDraft(data.draft);
+      setBodyweights(data.bodyweights);
       // A keychain problem should only switch off AI workouts, never block the app.
       setApiKey(await storage.loadApiKey().catch(() => null));
       setLoaded(true);
@@ -61,6 +70,60 @@ export default function App() {
     persist(storage.saveWorkouts(next));
   };
 
+  /** Saves the profile, and logs the weight on the graph when it changed. */
+  const changeProfile = (next: Profile) => {
+    setProfile(next);
+    persist(storage.saveProfile(next));
+    if (!profile || Math.abs(profile.weightKg - next.weightKg) > 0.01) {
+      const entries = logWeight(bodyweights, next.weightKg);
+      setBodyweights(entries);
+      persist(storage.saveBodyweights(entries));
+    }
+  };
+
+  const stopRest = () => {
+    if (rest) cancelRestAlert(rest.alertId);
+    setRest(null);
+  };
+  const startRest = async (seconds: number) => {
+    if (rest) cancelRestAlert(rest.alertId);
+    const endsAt = Date.now() + seconds * 1000;
+    setRest({ endsAt, alertId: null });
+    const alertId = await scheduleRestAlert(seconds);
+    // Ignore the id if the timer was changed while asking for permission.
+    setRest((current) => {
+      if (current?.endsAt === endsAt) return { endsAt, alertId };
+      cancelRestAlert(alertId);
+      return current;
+    });
+  };
+  const addRest = (seconds: number) => {
+    if (rest) startRest((rest.endsAt - Date.now()) / 1000 + seconds);
+  };
+
+  const exportBackup = async () => {
+    if (!profile) return;
+    await shareBackupFile(makeBackup({ profile, workouts, bodyweights }));
+  };
+  const restoreBackup = async (): Promise<string | null> => {
+    const text = await pickBackupFile();
+    if (text === null) return null;
+    const data = readBackup(text);
+    stopRest();
+    setProfile(data.profile);
+    setWorkouts(data.workouts);
+    setBodyweights(data.bodyweights);
+    setDraft(null);
+    await Promise.all([
+      storage.saveProfile(data.profile),
+      storage.saveWorkouts(data.workouts),
+      storage.saveBodyweights(data.bodyweights),
+      storage.saveDraft(null),
+    ]);
+    const skipped = data.skipped ? ` ${data.skipped} damaged workouts were skipped.` : '';
+    return `Restored ${data.workouts.length} workouts.${skipped}`;
+  };
+
   const finishWorkout = () => {
     if (!draft || !profile || !standing) return;
     const exercises = draft.workout.exercises
@@ -70,6 +133,7 @@ export default function App() {
     const next = [...workouts, { ...draft.workout, date: new Date().toISOString(), exercises }];
     setWorkouts(next);
     setDraft(null);
+    stopRest();
     // Save the workout first, so a crash in between can never lose it.
     persist(storage.saveWorkouts(next).then(() => storage.saveDraft(null)));
     setResult({ before: standing, after: computeStanding(profile, next) });
@@ -99,10 +163,10 @@ export default function App() {
               key={profile ? 'edit' : 'setup'}
               profile={profile}
               hasApiKey={!!apiKey}
-              onSave={(next) => {
-                setProfile(next);
-                persist(storage.saveProfile(next));
-              }}
+              onSave={changeProfile}
+              workoutCount={workouts.filter((w) => !isDemoWorkout(w)).length}
+              onExport={exportBackup}
+              onRestore={restoreBackup}
               onSaveApiKey={async (key) => {
                 await storage.saveApiKey(key);
                 setApiKey(key);
@@ -127,11 +191,20 @@ export default function App() {
               onFinish={finishWorkout}
               onDelete={(id) => changeWorkouts(workouts.filter((w) => w.id !== id))}
               onOpenProfile={() => setTab('Profile')}
+              onSetDone={(exerciseId) => startRest(restSecondsFor(exerciseId))}
             />
           ) : (
-            <ProgressScreen workouts={workouts} unit={profile.unit} />
+            <ProgressScreen
+              workouts={workouts}
+              unit={profile.unit}
+              bodyweights={bodyweights}
+              currentWeightKg={profile.weightKg}
+              onLogWeight={(weightKg) => changeProfile({ ...profile, weightKg })}
+            />
           )}
         </ScrollView>
+
+        {rest && <RestTimerBar rest={rest} onAdd={addRest} onSkip={stopRest} onDone={() => setRest(null)} />}
 
         {profile && (
           <View style={styles.tabs} accessibilityRole="tablist">

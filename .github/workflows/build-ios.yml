@@ -37,6 +37,15 @@ jobs:
       - name: Generate the Xcode project
         run: npx expo prebuild --platform ios --clean
 
+      # Free sideloading can't sign push notifications or App Groups, so fail early if a library adds them.
+      - name: Check entitlements
+        run: |
+          cat ios/*/*.entitlements 2>/dev/null || echo "No entitlements file"
+          if grep -qE 'aps-environment|application-groups' ios/*/*.entitlements 2>/dev/null; then
+            echo "::error::An entitlement that free sideloading cannot sign was added"
+            exit 1
+          fi
+
       - name: Build
         run: |
           workspace=$(ls -d ios/*.xcworkspace | head -n 1)
