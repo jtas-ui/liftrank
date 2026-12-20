@@ -1,11 +1,15 @@
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { makeBackup, readBackup } from './src/backup';
 import { pickBackupFile, shareBackupFile } from './src/backupFile';
 import { logWeight } from './src/bodyweight';
+import { Confetti } from './src/Confetti';
 import { isDemoWorkout, makeDemoWorkouts } from './src/demo';
+import { getExercise } from './src/exercises';
+import { computeProgress, gainsFrom, type Gains, type PersonalRecord } from './src/gamify';
+import { celebrate, tap } from './src/haptics';
 import { computeStanding, type Standing } from './src/ranks';
 import { RankBadge } from './src/RankBadge';
 import { restSecondsFor } from './src/rest';
@@ -16,8 +20,9 @@ import { ProgressScreen } from './src/screens/ProgressScreen';
 import { RankScreen } from './src/screens/RankScreen';
 import { TrainScreen } from './src/screens/TrainScreen';
 import * as storage from './src/storage';
-import type { BodyweightEntry, Profile, Workout } from './src/types';
+import type { BodyweightEntry, Profile, Unit, Workout } from './src/types';
 import { Body, Button, colors } from './src/ui';
+import { formatNumber, formatWeight, toUnit } from './src/units';
 
 const TABS = ['Rank', 'Train', 'Progress', 'Profile'] as const;
 type Tab = (typeof TABS)[number];
@@ -25,6 +30,8 @@ type Tab = (typeof TABS)[number];
 interface Result {
   before: Standing;
   after: Standing;
+  gains: Gains;
+  unit: Unit;
 }
 
 export default function App() {
@@ -56,6 +63,7 @@ export default function App() {
   }, []);
 
   const standing = useMemo(() => (profile ? computeStanding(profile, workouts) : null), [profile, workouts]);
+  const progress = useMemo(() => (profile ? computeProgress(profile, workouts) : null), [profile, workouts]);
   const hasSampleData = workouts.some(isDemoWorkout);
 
   const persist = (save: Promise<void>) => {
@@ -125,18 +133,24 @@ export default function App() {
   };
 
   const finishWorkout = () => {
-    if (!draft || !profile || !standing) return;
+    if (!draft || !profile || !standing || !progress) return;
     const exercises = draft.workout.exercises
       .map((e) => ({ exerciseId: e.exerciseId, sets: e.sets.filter((s) => s.done && s.reps > 0) }))
       .filter((e) => e.sets.length > 0);
     if (!exercises.length) return;
-    const next = [...workouts, { ...draft.workout, date: new Date().toISOString(), exercises }];
+    const finished = { ...draft.workout, date: new Date().toISOString(), exercises };
+    const next = [...workouts, finished];
     setWorkouts(next);
     setDraft(null);
     stopRest();
     // Save the workout first, so a crash in between can never lose it.
     persist(storage.saveWorkouts(next).then(() => storage.saveDraft(null)));
-    setResult({ before: standing, after: computeStanding(profile, next) });
+    setResult({
+      before: standing,
+      after: computeStanding(profile, next),
+      gains: gainsFrom(progress, computeProgress(profile, next), finished.id),
+      unit: profile.unit,
+    });
   };
 
   if (!loaded) return <View style={styles.screen} />;
@@ -180,7 +194,7 @@ export default function App() {
               onRemoveSampleData={() => changeWorkouts(workouts.filter((w) => !isDemoWorkout(w)))}
             />
           ) : tab === 'Rank' ? (
-            <RankScreen standing={standing} unit={profile.unit} onTrain={() => setTab('Train')} />
+            <RankScreen standing={standing} progress={progress!} unit={profile.unit} onTrain={() => setTab('Train')} />
           ) : tab === 'Train' ? (
             <TrainScreen
               profile={profile}
@@ -191,7 +205,10 @@ export default function App() {
               onFinish={finishWorkout}
               onDelete={(id) => changeWorkouts(workouts.filter((w) => w.id !== id))}
               onOpenProfile={() => setTab('Profile')}
-              onSetDone={(exerciseId) => startRest(restSecondsFor(exerciseId))}
+              onSetDone={(exerciseId) => {
+                tap();
+                startRest(restSecondsFor(exerciseId));
+              }}
             />
           ) : (
             <ProgressScreen
@@ -239,10 +256,26 @@ export default function App() {
   );
 }
 
+function recordText(record: PersonalRecord, unit: Unit): string {
+  const name = getExercise(record.exerciseId).name;
+  if (record.kind === 'reps') return `${name}: ${record.value} reps (was ${record.previous})`;
+  if (record.kind === 'weight') {
+    return `${name}: ${formatWeight(record.value, unit)} × ${record.reps} (was ${formatNumber(toUnit(record.previous, unit))})`;
+  }
+  return `${name}: est. max ${formatWeight(record.value, unit)} (was ${formatNumber(toUnit(record.previous, unit))})`;
+}
+
 function ResultModal({ result, onClose }: { result: Result; onClose: () => void }) {
   const before = result.before.overall?.rank ?? null;
   const after = result.after.overall?.rank ?? null;
   const gained = after && before ? after.rp - before.rp : 0;
+  const { gains, unit } = result;
+  const rankedUp = !!after && (!before || after.label !== before.label);
+  const party = rankedUp || gains.records.length > 0 || gains.levelUp !== null || gains.achievements.length > 0;
+
+  useEffect(() => {
+    if (party) celebrate();
+  }, []);
 
   let headline = 'Workout saved';
   let detail = 'Log all three ranked lifts to get your rank.';
@@ -259,19 +292,62 @@ function ResultModal({ result, onClose }: { result: Result; onClose: () => void 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
       <View style={styles.overlay}>
-        <View style={styles.dialog}>
-          <RankBadge rank={after} size={140} />
+        <ScrollView style={{ width: '100%', maxWidth: 400, flexGrow: 0 }} contentContainerStyle={styles.dialog}>
+          <RankBadge rank={after} size={120} />
           <Text style={styles.headline}>{headline}</Text>
           <Text style={styles.detail}>{detail}</Text>
-          <Button label="Continue" onPress={onClose} />
-        </View>
+          <Text style={styles.xp}>+{gains.xp.toLocaleString('en-US')} XP</Text>
+          {gains.levelUp !== null && <Text style={styles.levelUp}>Level {gains.levelUp}!</Text>}
+          {gains.records.length > 0 && (
+            <Section title={gains.records.length === 1 ? 'New PR!' : `${gains.records.length} new PRs!`}>
+              {gains.records.map((r) => (
+                <Body key={r.exerciseId}>{recordText(r, unit)}</Body>
+              ))}
+            </Section>
+          )}
+          {gains.quests.length > 0 && (
+            <Section title="Quest complete">
+              {gains.quests.map((q) => (
+                <Body key={q.id}>
+                  ✓ {q.title} (+{q.xp} XP)
+                </Body>
+              ))}
+            </Section>
+          )}
+          {gains.achievements.length > 0 && (
+            <Section title={gains.achievements.length === 1 ? 'Badge unlocked' : 'Badges unlocked'}>
+              {gains.achievements.map((a) => (
+                <Body key={a.id}>
+                  ★ {a.title}: {a.description}
+                </Body>
+              ))}
+            </Section>
+          )}
+          <View style={{ alignSelf: 'stretch' }}>
+            <Button label="Continue" onPress={onClose} />
+          </View>
+        </ScrollView>
+        {party && <Confetti />}
       </View>
     </Modal>
   );
 }
 
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <View style={styles.section}>
+      <Text style={styles.sectionTitle}>{title}</Text>
+      {children}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
+  xp: { color: colors.accent, fontSize: 20, fontWeight: '800' },
+  levelUp: { color: colors.good, fontSize: 22, fontWeight: '800' },
+  section: { alignSelf: 'stretch', backgroundColor: colors.raised, borderRadius: 12, padding: 12, gap: 4 },
+  sectionTitle: { color: colors.text, fontSize: 17, fontWeight: '800' },
   content: {
     padding: 16,
     paddingBottom: 32,
@@ -286,7 +362,7 @@ const styles = StyleSheet.create({
   tabMark: { width: 24, height: 3, borderRadius: 2, backgroundColor: 'transparent' },
   tabText: { color: colors.muted, fontSize: 13, fontWeight: '600' },
   overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.75)', alignItems: 'center', justifyContent: 'center', padding: 24 },
-  dialog: { width: '100%', maxWidth: 400, backgroundColor: colors.card, borderRadius: 20, padding: 24, gap: 16, alignItems: 'center' },
+  dialog: { backgroundColor: colors.card, borderRadius: 20, padding: 24, gap: 14, alignItems: 'center' },
   headline: { color: colors.text, fontSize: 26, fontWeight: '800', textAlign: 'center' },
   detail: { color: colors.muted, fontSize: 16, lineHeight: 22, textAlign: 'center' },
 });

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { LineChart, shortDate } from '../Chart';
 import { EXERCISES, getExercise } from '../exercises';
+import { exerciseRecords } from '../gamify';
 import { progressFor } from '../progression';
 import type { BodyweightEntry, Unit, Workout } from '../types';
 import { Body, Button, Card, Chip, colors, Heading, NumberField, Title } from '../ui';
@@ -46,10 +47,23 @@ export function ProgressScreen({ workouts, unit, bodyweights, currentWeightKg, o
 
 function ExerciseView({ exerciseId, workouts, unit }: { exerciseId: string; workouts: Workout[]; unit: Unit }) {
   const points = useMemo(() => progressFor(workouts, exerciseId), [workouts, exerciseId]);
+  const records = useMemo(() => exerciseRecords(workouts, exerciseId), [workouts, exerciseId]);
   if (!points.length) return null;
   const weighted = points.some((p) => p.topWeightKg > 0);
   return (
     <>
+      {records && (
+        <Card>
+          <Heading>Personal records</Heading>
+          {weighted && (
+            <>
+              <RecordRow label="Heaviest set" value={`${formatWeight(records.heaviestKg, unit)} × ${records.heaviestReps}`} />
+              <RecordRow label="Best est. 1-rep max" value={formatWeight(records.bestE1rmKg, unit)} />
+            </>
+          )}
+          <RecordRow label="Most reps in a set" value={`${records.mostReps}`} />
+        </Card>
+      )}
       {weighted && (
         <Card>
           <LineChart
@@ -81,6 +95,15 @@ function ExerciseView({ exerciseId, workouts, unit }: { exerciseId: string; work
         ))}
       </Card>
     </>
+  );
+}
+
+function RecordRow({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={styles.row}>
+      <Body muted>{label}</Body>
+      <Body>{value}</Body>
+    </View>
   );
 }
 

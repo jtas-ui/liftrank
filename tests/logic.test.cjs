@@ -10,6 +10,7 @@ const backup = require('../.test-build/backup.js');
 const plates = require('../.test-build/plates.js');
 const rest = require('../.test-build/rest.js');
 const bodyweight = require('../.test-build/bodyweight.js');
+const gamify = require('../.test-build/gamify.js');
 
 const LB = 2.2046226218;
 const lb = (v) => v / LB;
@@ -214,6 +215,79 @@ test('body weight: one entry per day, kept in date order', () => {
   entries = bodyweight.logWeight(entries, 78.5, day(12, 21));
   assert.deepEqual(entries.map((e) => e.weightKg), [80, 78.5]);
   assert.equal(new Date(entries[1].date).getHours(), 12);
+});
+
+test('records: heavier weight, more reps at a weight, bodyweight reps; first time is not a record', () => {
+  const log = [
+    workout('bench', daysAgo(9), [185, 5]),
+    workout('bench', daysAgo(7), [185, 7]),
+    workout('bench', daysAgo(5), [195, 3]),
+    workout('bench', daysAgo(3), [185, 5]),
+    workout('pull-up', daysAgo(8), [0, 8]),
+    workout('pull-up', daysAgo(2), [0, 10]),
+  ];
+  const found = gamify.recordsByWorkout(log);
+  assert.deepEqual(found.get(log[0].id), []);
+  assert.equal(found.get(log[1].id)[0].kind, 'e1rm');
+  assert.equal(found.get(log[2].id)[0].kind, 'weight');
+  assert.equal(inLb(found.get(log[2].id)[0].previous), 185);
+  assert.deepEqual(found.get(log[3].id), []);
+  assert.deepEqual(found.get(log[5].id)[0], { exerciseId: 'pull-up', kind: 'reps', value: 10, previous: 8 });
+  const best = gamify.exerciseRecords(log, 'bench');
+  assert.equal(inLb(best.heaviestKg), 195);
+  assert.equal(best.mostReps, 7);
+});
+
+test('streak: weeks in a row; a week in progress does not break it', () => {
+  const now = new Date(2026, 11, 16, 12); // a Wednesday
+  const at = (y, m, d) => new Date(y, m, d, 18).toISOString();
+  const log = [at(2026, 10, 24), at(2026, 11, 1), at(2026, 11, 3), at(2026, 11, 9)].map((d) => workout('bench', d, [100, 5]));
+  assert.deepEqual(gamify.weeklyStreak(log, now), { current: 3, best: 3, trainedThisWeek: false });
+  const withThisWeek = [...log, workout('bench', at(2026, 11, 14), [100, 5])];
+  assert.equal(gamify.weeklyStreak(withThisWeek, now).current, 4);
+  assert.equal(gamify.weeklyStreak(log, new Date(2026, 11, 23)).current, 0);
+  assert.equal(gamify.weekStart(new Date(2026, 11, 20, 23)).getDate(), 14); // Sunday belongs to the week before
+});
+
+test('levels: each level costs 250 XP more than the last', () => {
+  assert.equal(gamify.levelFromXp(0).level, 1);
+  assert.equal(gamify.levelFromXp(249).level, 1);
+  assert.deepEqual(gamify.levelFromXp(250), { level: 2, xp: 250, into: 0, size: 500 });
+  assert.equal(gamify.levelFromXp(750).level, 3);
+});
+
+test('quests: three different ones each week, the same every time', () => {
+  for (let week = 0; week < 60; week++) {
+    const ids = gamify.questIdsForWeek(week);
+    assert.equal(new Set(ids).size, 3);
+    assert.deepEqual(gamify.questIdsForWeek(week), ids);
+  }
+  const seen = new Set(Array.from({ length: 60 }, (_, w) => gamify.questIdsForWeek(w)).flat());
+  assert.equal(seen.size, 6);
+});
+
+test('progress: XP, badges and rank history come from the log alone', () => {
+  const empty = gamify.computeProgress(profile, []);
+  assert.equal(empty.level.xp, 0);
+  assert.ok(empty.achievements.every((a) => a.earnedAt === null));
+  assert.equal(new Set(empty.achievements.map((a) => a.id)).size, empty.achievements.length);
+
+  const log = demo.makeDemoWorkouts(profile);
+  const full = gamify.computeProgress(profile, log);
+  const earned = (id) => full.achievements.find((a) => a.id === id).earnedAt !== null;
+  assert.ok(earned('first-workout') && earned('workouts-10') && earned('first-record') && earned('streak-4'));
+  assert.ok(!earned('workouts-50'));
+  assert.ok(earned('bench-1') && !earned('bench-3'));
+  assert.ok(full.level.level >= 5, `level ${full.level.level}`);
+  assert.ok(full.ranks.length > 0 && full.ranks.every((p, i, a) => i === 0 || p.date >= a[i - 1].date));
+  assert.equal(full.ranks.at(-1).rp, ranks.computeStanding(profile, log, new Date(full.ranks.at(-1).date).getTime()).overall.rank.rp);
+
+  // Gains for one new workout: base XP, sets and the record it sets.
+  const next = workout('bench', new Date().toISOString(), [400, 1]);
+  const gains = gamify.gainsFrom(full, gamify.computeProgress(profile, [...log, next]), next.id);
+  assert.equal(gains.records.length, 1);
+  assert.ok(gains.xp >= gamify.XP.workout + gamify.XP.set + gamify.XP.record);
+  assert.ok(gains.achievements.some((a) => a.id === 'bench-3'));
 });
 
 test('the AI prompt contains history and is valid JSON plus the request', () => {

@@ -7,6 +7,7 @@
     "expo": "~58.1.4",
     "expo-document-picker": "~58.0.5",
     "expo-file-system": "~58.0.18",
+    "expo-haptics": "~58.0.8",
     "expo-notifications": "~58.1.12",
     "expo-secure-store": "~58.0.4",
     "expo-sharing": "~58.0.24",
@@ -16,6 +17,7 @@
     "react-native": "0.88.2",
     "react-native-safe-area-context": "~5.11.1",
     "react-native-svg": "15.16.0",
+    "react-native-view-shot": "6.1.1",
     "react-native-web": "^0.21.4"
   },
   "devDependencies": {
@@ -28,7 +30,7 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
-    "test": "tsc src/ai.ts src/backup.ts src/bodyweight.ts src/demo.ts src/plates.ts src/progression.ts src/ranks.ts src/rest.ts src/units.ts --outDir .test-build --module commonjs --moduleResolution bundler --target es2022 --lib es2022,dom --strict --skipLibCheck --ignoreConfig && node --test tests/"
+    "test": "tsc src/ai.ts src/backup.ts src/bodyweight.ts src/demo.ts src/gamify.ts src/plates.ts src/progression.ts src/ranks.ts src/rest.ts src/units.ts --outDir .test-build --module commonjs --moduleResolution bundler --target es2022 --lib es2022,dom --strict --skipLibCheck --ignoreConfig && node --test tests/"
   },
   "private": true
 }
