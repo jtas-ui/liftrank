@@ -11,6 +11,11 @@ const plates = require('../.test-build/plates.js');
 const rest = require('../.test-build/rest.js');
 const bodyweight = require('../.test-build/bodyweight.js');
 const gamify = require('../.test-build/gamify.js');
+const warmup = require('../.test-build/warmup.js');
+const exercises = require('../.test-build/exercises.js');
+
+/** Marks the last exercise of a test workout with how it felt. */
+const felt = (w, effort) => ({ ...w, exercises: w.exercises.map((e) => ({ ...e, effort })) });
 
 const LB = 2.2046226218;
 const lb = (v) => v / LB;
@@ -164,9 +169,10 @@ test('backup: a round trip keeps everything; the API key is never in it', () => 
     profile,
     workouts: demo.makeDemoWorkouts(profile),
     bodyweights: [{ date: new Date().toISOString(), weightKg: 80 }],
+    customExercises: [],
   };
   const text = backup.makeBackup(data);
-  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['app', 'bodyweights', 'exportedAt', 'profile', 'version', 'workouts']);
+  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['app', 'bodyweights', 'customExercises', 'exportedAt', 'profile', 'version', 'workouts']);
   const restored = backup.readBackup(text);
   assert.deepEqual(restored.profile, data.profile);
   assert.deepEqual(restored.workouts, data.workouts);
@@ -288,6 +294,78 @@ test('progress: XP, badges and rank history come from the log alone', () => {
   assert.equal(gains.records.length, 1);
   assert.ok(gains.xp >= gamify.XP.workout + gamify.XP.set + gamify.XP.record);
   assert.ok(gains.achievements.some((a) => a.id === 'bench-3'));
+});
+
+test('effort: easy takes a bigger jump, hard repeats once, all-out always repeats', () => {
+  const next = (...log) => progression.suggestNext(log, 'bench', 'lb');
+  const base = (n, e) => felt(workout('bench', daysAgo(n), [185, 5, 5], [185, 5, 5]), e);
+  assert.equal(inLb(next(base(2, 'good')).weightKg), 190);
+  assert.equal(inLb(next(base(2, 'easy')).weightKg), 195);
+  assert.equal(inLb(next(base(2, 'hard')).weightKg), 185);
+  assert.equal(inLb(next(base(4, 'hard'), base(2, 'hard')).weightKg), 190);
+  assert.equal(inLb(next(base(4, 'max'), base(2, 'max')).weightKg), 185);
+  // A miss is still a miss, however it felt.
+  assert.equal(inLb(next(felt(workout('bench', daysAgo(2), [185, 3, 5]), 'easy')).weightKg), 185);
+  const pull = (e) => progression.suggestNext([felt(workout('pull-up', daysAgo(1), [0, 8, 8]), e)], 'pull-up', 'lb');
+  assert.equal(pull('easy').reps, 10);
+  assert.equal(pull('hard').reps, 8);
+});
+
+test('warm-ups: ramp up from the empty bar and never count as working sets', () => {
+  const sets = warmup.warmupSets(lb(225), exercises.getExercise('bench'), 'lb');
+  assert.deepEqual(sets.map((s) => [inLb(s.weightKg), s.reps]), [[45, 10], [90, 5], [135, 3], [180, 2]]);
+  assert.ok(sets.every((s) => s.warmup && !s.done));
+  assert.deepEqual(warmup.warmupSets(lb(55), exercises.getExercise('bench'), 'lb'), []);
+  assert.deepEqual(warmup.warmupSets(lb(40), exercises.getExercise('db-curl'), 'lb').map((s) => inLb(s.weightKg)), [20, 30]);
+  assert.deepEqual(warmup.warmupSets(0, exercises.getExercise('pull-up'), 'lb'), []);
+
+  // Logged warm-ups change nothing: no extra XP, no effect on the next suggestion.
+  const plain = workout('bench', daysAgo(2), [185, 5, 5], [185, 5, 5]);
+  const warmed = { ...plain, exercises: [{ ...plain.exercises[0], sets: [...warmup.warmupSets(lb(185), exercises.getExercise('bench'), 'lb').map((s) => ({ ...s, done: true })), ...plain.exercises[0].sets] }] };
+  assert.deepEqual(progression.suggestNext([warmed], 'bench', 'lb'), progression.suggestNext([plain], 'bench', 'lb'));
+  assert.equal(gamify.computeProgress(profile, [warmed]).level.xp, gamify.computeProgress(profile, [plain]).level.xp);
+});
+
+test('custom exercises: validated, usable everywhere, kept in backups', () => {
+  assert.throws(() => exercises.makeCustomExercise(' ', 'Legs', 'machine'), /name/);
+  assert.throws(() => exercises.makeCustomExercise('bench press', 'Chest', 'barbell'), /already/);
+  const hack = exercises.makeCustomExercise('Hack Squat', 'Legs', 'machine', 1000);
+  assert.match(hack.id, /^custom-hack-squat-/);
+  assert.equal(exercises.isKnownExercise(hack.id), false);
+  exercises.setCustomExercises([hack]);
+  try {
+    assert.equal(exercises.getExercise(hack.id).name, 'Hack Squat');
+    assert.ok(exercises.allExercises().some((e) => e.id === hack.id));
+    const log = [workout(hack.id, daysAgo(3), [200, 10, 10])];
+    assert.equal(inLb(progression.suggestNext(log, hack.id, 'lb').weightKg), 205);
+    const text = backup.makeBackup({ profile, workouts: log, bodyweights: [], customExercises: [hack] });
+    const restored = backup.readBackup(text);
+    assert.equal(restored.workouts.length, 1);
+    assert.deepEqual(restored.customExercises.map((e) => e.name), ['Hack Squat']);
+    // A backup that lacks the exercise skips workouts using it, even if this phone knows it.
+    const without = JSON.parse(text);
+    delete without.customExercises;
+    assert.equal(backup.readBackup(JSON.stringify(without)).skipped, 1);
+  } finally {
+    exercises.setCustomExercises([]);
+  }
+  assert.equal(exercises.getExercise(hack.id).name, 'Removed exercise');
+});
+
+test('muscle balance: working sets per group this week and the 4 weeks before', () => {
+  const now = new Date(2026, 11, 16, 12);
+  const at = (m, d) => new Date(2026, m, d, 18).toISOString();
+  const log = [
+    workout('bench', at(11, 14), [185, 5], [185, 5], [185, 5]),
+    workout('squat', at(11, 15), [225, 5], [95, 5, undefined, false]),
+    workout('squat', at(11, 8), [225, 5], [225, 5]),
+    workout('squat', at(10, 1), [225, 5]),
+  ];
+  const balance = gamify.muscleBalance(log, now);
+  const of = (g) => balance.find((b) => b.group === g);
+  assert.deepEqual(of('Chest'), { group: 'Chest', thisWeek: 3, average: 0 });
+  assert.deepEqual(of('Legs'), { group: 'Legs', thisWeek: 1, average: 0.5 });
+  assert.equal(balance.length, 6);
 });
 
 test('the AI prompt contains history and is valid JSON plus the request', () => {

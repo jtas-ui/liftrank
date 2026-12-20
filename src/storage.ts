@@ -1,6 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
+import { readCustomExercises } from './backup';
+import type { Exercise } from './exercises';
 import type { BodyweightEntry, Profile, Workout } from './types';
 
 const KEYS = {
@@ -8,6 +10,7 @@ const KEYS = {
   workouts: 'liftrank.workouts',
   draft: 'liftrank.draft',
   bodyweights: 'liftrank.bodyweights',
+  customExercises: 'liftrank.customExercises',
 } as const;
 
 const API_KEY_NAME = 'liftrank.anthropic-api-key';
@@ -35,14 +38,24 @@ async function write(key: string, value: unknown): Promise<void> {
 }
 
 export async function loadAll() {
-  const [profile, workouts, draft, bodyweights] = await Promise.all([
+  const [profile, workouts, draft, bodyweights, customExercises] = await Promise.all([
     read<Profile>(KEYS.profile),
     read<Workout[]>(KEYS.workouts),
     read<Draft>(KEYS.draft),
     read<BodyweightEntry[]>(KEYS.bodyweights),
+    read<unknown>(KEYS.customExercises),
   ]);
-  return { profile, workouts: workouts ?? [], draft, bodyweights: bodyweights ?? [] };
+  return {
+    profile,
+    workouts: workouts ?? [],
+    draft,
+    bodyweights: bodyweights ?? [],
+    customExercises: readCustomExercises(customExercises),
+  };
 }
+
+export const saveCustomExercises = (list: Exercise[]) =>
+  write(KEYS.customExercises, list.map(({ id, name, group, equipment }) => ({ id, name, group, equipment })));
 
 export const saveProfile = (profile: Profile) => write(KEYS.profile, profile);
 export const saveWorkouts = (workouts: Workout[]) => write(KEYS.workouts, workouts);

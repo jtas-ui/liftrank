@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
-import type { Profile, Sex, Unit } from '../types';
+import type { Exercise } from '../exercises';
+import type { Profile, Sex, Unit, Workout } from '../types';
 import { Body, Button, Card, Chip, ConfirmButton, ErrorText, Field, Heading, NumberField, Title } from '../ui';
 import { fromUnit, toUnit } from '../units';
 
@@ -17,6 +18,9 @@ export function ProfileScreen({
   workoutCount,
   onExport,
   onRestore,
+  customExercises,
+  workouts,
+  onRemoveCustomExercise,
 }: {
   /** Null on first launch. */
   profile: Profile | null;
@@ -30,6 +34,9 @@ export function ProfileScreen({
   onExport: () => Promise<void>;
   /** Resolves to a message for the user, or null if they cancelled. */
   onRestore: () => Promise<string | null>;
+  customExercises: Exercise[];
+  workouts: Workout[];
+  onRemoveCustomExercise: (id: string) => void;
 }) {
   const [sex, setSex] = useState<Sex | null>(profile?.sex ?? null);
   const [unit, setUnit] = useState<Unit>(profile?.unit ?? 'lb');
@@ -97,6 +104,9 @@ export function ProfileScreen({
         <Button label={profile ? 'Save' : 'Continue'} onPress={save} />
       </Card>
       {profile && <BackupCard workoutCount={workoutCount} onExport={onExport} onRestore={onRestore} />}
+      {profile && customExercises.length > 0 && (
+        <CustomExercisesCard exercises={customExercises} workouts={workouts} onRemove={onRemoveCustomExercise} />
+      )}
       {!profile && <RestoreOnSetup onRestore={onRestore} />}
       {profile && <ApiKeyCard hasApiKey={hasApiKey} onSaveApiKey={onSaveApiKey} />}
       {profile && (
@@ -162,6 +172,32 @@ function BackupCard({ workoutCount, onExport, onRestore }: {
         onConfirm={() => run(onRestore, setStatus)}
       />
       <StatusText status={status} />
+    </Card>
+  );
+}
+
+function CustomExercisesCard({ exercises, workouts, onRemove }: {
+  exercises: Exercise[];
+  workouts: Workout[];
+  onRemove: (id: string) => void;
+}) {
+  return (
+    <Card>
+      <Heading>Your exercises</Heading>
+      {exercises.map((e) => {
+        const uses = workouts.filter((w) => w.exercises.some((x) => x.exerciseId === e.id)).length;
+        return (
+          <View key={e.id} style={{ gap: 6 }}>
+            <Body>{e.name}</Body>
+            <Body muted>
+              {e.group}, {e.equipment}.{' '}
+              {uses ? `In ${uses} ${uses === 1 ? 'workout' : 'workouts'}, so it stays.` : 'Not used yet.'}
+            </Body>
+            {!uses && <ConfirmButton label={`Remove ${e.name}`} confirmLabel="Tap again to remove" onConfirm={() => onRemove(e.id)} />}
+          </View>
+        );
+      })}
+      <Body muted>Create more from Add exercise during a workout.</Body>
     </Card>
   );
 }

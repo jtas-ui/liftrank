@@ -1,12 +1,18 @@
 export type Equipment = 'barbell' | 'dumbbell' | 'machine' | 'bodyweight';
+export type MuscleGroup = 'Chest' | 'Back' | 'Legs' | 'Shoulders' | 'Arms' | 'Core';
+
+export const GROUPS: MuscleGroup[] = ['Chest', 'Back', 'Legs', 'Shoulders', 'Arms', 'Core'];
+export const EQUIPMENT: Equipment[] = ['barbell', 'dumbbell', 'machine', 'bodyweight'];
 
 export interface Exercise {
   id: string;
   name: string;
-  group: 'Chest' | 'Back' | 'Legs' | 'Shoulders' | 'Arms' | 'Core';
+  group: MuscleGroup;
   equipment: Equipment;
   /** Lower-body barbell lifts progress in bigger jumps. */
   bigJumps?: boolean;
+  /** Made by the user in the app. */
+  custom?: boolean;
 }
 
 export const EXERCISES: Exercise[] = [
@@ -46,14 +52,50 @@ export const EXERCISES: Exercise[] = [
   { id: 'cable-crunch', name: 'Cable Crunch', group: 'Core', equipment: 'machine' },
 ];
 
-const byId = new Map(EXERCISES.map((e) => [e.id, e]));
+const builtIn = new Map(EXERCISES.map((e) => [e.id, e]));
+let custom: Exercise[] = [];
+let byId = new Map(builtIn);
 
+/** Called whenever the user's own exercises are loaded or changed. */
+export function setCustomExercises(list: Exercise[]): void {
+  custom = list.filter((e) => !builtIn.has(e.id)).map((e) => ({ ...e, custom: true, bigJumps: undefined }));
+  byId = new Map([...EXERCISES, ...custom].map((e) => [e.id, e]));
+}
+
+/** Built-in exercises first, then the user's own. */
+export function allExercises(): Exercise[] {
+  return [...EXERCISES, ...custom];
+}
+
+/** An exercise that has since been removed still shows in old workouts under this name. */
 export function getExercise(id: string): Exercise {
-  const found = byId.get(id);
-  if (!found) throw new Error(`Unknown exercise: ${id}`);
-  return found;
+  return byId.get(id) ?? { id, name: 'Removed exercise', group: 'Core', equipment: 'machine', custom: true };
 }
 
 export function isKnownExercise(id: string): boolean {
   return byId.has(id);
+}
+
+export function isBuiltInExercise(id: string): boolean {
+  return builtIn.has(id);
+}
+
+/** Checks a custom exercise read from storage or a backup file. */
+export function readCustomExercise(raw: any): Exercise | null {
+  if (!raw || typeof raw.id !== 'string' || !raw.id.startsWith('custom-') || typeof raw.name !== 'string') return null;
+  const name = raw.name.trim().slice(0, 40);
+  if (!name || !GROUPS.includes(raw.group) || !EQUIPMENT.includes(raw.equipment)) return null;
+  return { id: raw.id, name, group: raw.group, equipment: raw.equipment, custom: true };
+}
+
+/** Throws an Error with a message fit to show the user. */
+export function makeCustomExercise(name: string, group: MuscleGroup, equipment: Equipment, now = Date.now()): Exercise {
+  const clean = name.trim().replace(/\s+/g, ' ');
+  if (clean.length < 2) throw new Error('Give the exercise a name.');
+  if (clean.length > 40) throw new Error('Keep the name under 40 characters.');
+  if (allExercises().some((e) => e.name.toLowerCase() === clean.toLowerCase())) {
+    throw new Error(`There is already an exercise called ${clean}.`);
+  }
+  const slug = clean.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'exercise';
+  return { id: `custom-${slug}-${now.toString(36)}`, name: clean, group, equipment, custom: true };
 }

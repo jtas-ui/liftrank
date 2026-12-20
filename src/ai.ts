@@ -1,7 +1,14 @@
-import { EXERCISES, getExercise, isKnownExercise } from './exercises';
+import { allExercises, getExercise, isKnownExercise } from './exercises';
 import { sessionsFor, suggestNext, weightCeiling } from './progression';
 import { bestOneRepMax } from './ranks';
-import type { LoggedExercise, Profile, Workout } from './types';
+import type { Effort, LoggedExercise, Profile, Workout } from './types';
+
+const EFFORT_WORDS: Record<Effort, string> = {
+  easy: 'easy',
+  good: 'about right',
+  hard: 'hard',
+  max: 'all-out, nothing left',
+};
 import { formatNumber, fromUnit, roundToPlates, toUnit } from './units';
 
 // The official Anthropic SDK does not support React Native, so this calls the HTTP API directly.
@@ -18,12 +25,14 @@ Follow the person's request for focus, length and equipment. Choose exercises on
 
 Their training history and the app's automatic next-step suggestion for each lift are included. Use them:
 - Stay close to the suggestion for a lift unless the request calls for something different, such as a lighter day or a different rep range.
+- Some sessions say how the lifter felt. Treat "hard" or "all-out" as a reason not to add weight to that lift yet, and "easy" as room to push a little.
 - Take recent fatigue into account: if a muscle group was trained hard in the last two days, go lighter on it or train something else.
 - Use weight 0 for bodyweight exercises, and for any lift that has no history.
 
 Give weights in the unit stated in the message. Keep each exercise note to one short sentence. If the request mentions pain or an injury, avoid loading that area and say in the summary that they should get it checked.`;
 
-const SCHEMA = {
+/** Built per request, so exercises the user made themselves are allowed too. */
+const schema = () => ({
   type: 'object',
   additionalProperties: false,
   required: ['title', 'summary', 'exercises'],
@@ -37,7 +46,7 @@ const SCHEMA = {
         additionalProperties: false,
         required: ['exercise_id', 'sets', 'reps', 'weight', 'note'],
         properties: {
-          exercise_id: { type: 'string', enum: EXERCISES.map((e) => e.id) },
+          exercise_id: { type: 'string', enum: allExercises().map((e) => e.id) },
           sets: { type: 'integer', description: 'Working sets, 1 to 6' },
           reps: { type: 'integer', description: 'Reps per set, 1 to 30' },
           weight: { type: 'number', description: 'Weight per set in the stated unit' },
@@ -46,7 +55,7 @@ const SCHEMA = {
       },
     },
   },
-} as const;
+});
 
 interface AiPlan {
   title: string;
@@ -62,7 +71,7 @@ export interface PlannedWorkout {
 
 export function buildPrompt(request: string, profile: Profile, workouts: Workout[], now = new Date()): string {
   const { unit } = profile;
-  const history = EXERCISES.flatMap((exercise) => {
+  const history = allExercises().flatMap((exercise) => {
     const sessions = sessionsFor(workouts, exercise.id).slice(-RECENT_SESSIONS_PER_EXERCISE);
     if (!sessions.length) return [];
     const next = suggestNext(workouts, exercise.id, unit);
@@ -77,6 +86,7 @@ export function buildPrompt(request: string, profile: Profile, workouts: Workout
             reps: set.reps,
             ...(set.targetReps === undefined ? {} : { target_reps: set.targetReps }),
           })),
+          ...(s.effort ? { felt: EFFORT_WORDS[s.effort] } : {}),
         })),
         estimated_one_rep_max: best ? Number(formatNumber(toUnit(best, unit))) : null,
         app_suggestion: next && {
@@ -98,7 +108,7 @@ export function buildPrompt(request: string, profile: Profile, workouts: Workout
       height_cm: Math.round(profile.heightCm),
       bodyweight: Number(formatNumber(toUnit(profile.weightKg, unit))),
     },
-    allowed_exercises: EXERCISES.map((e) => `${e.id}: ${e.name} (${e.group}, ${e.equipment})`),
+    allowed_exercises: allExercises().map((e) => `${e.id}: ${e.name} (${e.group}, ${e.equipment})`),
     history,
   };
   return `${JSON.stringify(data)}\n\nMy request: ${request.trim()}`;
@@ -163,7 +173,7 @@ export async function generateWorkout(
       body: JSON.stringify({
         model: MODEL,
         max_tokens: 16000,
-        output_config: { effort: 'medium', format: { type: 'json_schema', schema: SCHEMA } },
+        output_config: { effort: 'medium', format: { type: 'json_schema', schema: schema() } },
         system: SYSTEM_PROMPT,
         messages: [{ role: 'user', content: buildPrompt(request, profile, workouts) }],
       }),

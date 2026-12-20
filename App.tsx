@@ -7,7 +7,7 @@ import { pickBackupFile, shareBackupFile } from './src/backupFile';
 import { logWeight } from './src/bodyweight';
 import { Confetti } from './src/Confetti';
 import { isDemoWorkout, makeDemoWorkouts } from './src/demo';
-import { getExercise } from './src/exercises';
+import { type Exercise, getExercise, setCustomExercises } from './src/exercises';
 import { computeProgress, gainsFrom, type Gains, type PersonalRecord } from './src/gamify';
 import { celebrate, tap } from './src/haptics';
 import { computeStanding, type Standing } from './src/ranks';
@@ -45,6 +45,7 @@ export default function App() {
   const [saveFailed, setSaveFailed] = useState(false);
   const [bodyweights, setBodyweights] = useState<BodyweightEntry[]>([]);
   const [rest, setRest] = useState<RestState | null>(null);
+  const [customList, setCustomList] = useState<Exercise[]>([]);
 
   useEffect(() => {
     (async () => {
@@ -53,6 +54,8 @@ export default function App() {
       setWorkouts(data.workouts);
       setDraft(data.draft);
       setBodyweights(data.bodyweights);
+      setCustomExercises(data.customExercises);
+      setCustomList(data.customExercises);
       // A keychain problem should only switch off AI workouts, never block the app.
       setApiKey(await storage.loadApiKey().catch(() => null));
       setLoaded(true);
@@ -76,6 +79,12 @@ export default function App() {
   const changeWorkouts = (next: Workout[]) => {
     setWorkouts(next);
     persist(storage.saveWorkouts(next));
+  };
+
+  const changeCustomExercises = (next: Exercise[]) => {
+    setCustomExercises(next);
+    setCustomList(next);
+    persist(storage.saveCustomExercises(next));
   };
 
   /** Saves the profile, and logs the weight on the graph when it changed. */
@@ -111,18 +120,21 @@ export default function App() {
 
   const exportBackup = async () => {
     if (!profile) return;
-    await shareBackupFile(makeBackup({ profile, workouts, bodyweights }));
+    await shareBackupFile(makeBackup({ profile, workouts, bodyweights, customExercises: customList }));
   };
   const restoreBackup = async (): Promise<string | null> => {
     const text = await pickBackupFile();
     if (text === null) return null;
     const data = readBackup(text);
     stopRest();
+    setCustomExercises(data.customExercises);
+    setCustomList(data.customExercises);
     setProfile(data.profile);
     setWorkouts(data.workouts);
     setBodyweights(data.bodyweights);
     setDraft(null);
     await Promise.all([
+      storage.saveCustomExercises(data.customExercises),
       storage.saveProfile(data.profile),
       storage.saveWorkouts(data.workouts),
       storage.saveBodyweights(data.bodyweights),
@@ -135,8 +147,12 @@ export default function App() {
   const finishWorkout = () => {
     if (!draft || !profile || !standing || !progress) return;
     const exercises = draft.workout.exercises
-      .map((e) => ({ exerciseId: e.exerciseId, sets: e.sets.filter((s) => s.done && s.reps > 0) }))
-      .filter((e) => e.sets.length > 0);
+      .map((e) => ({
+        exerciseId: e.exerciseId,
+        sets: e.sets.filter((s) => s.done && s.reps > 0),
+        ...(e.effort ? { effort: e.effort } : {}),
+      }))
+      .filter((e) => e.sets.some((s) => !s.warmup));
     if (!exercises.length) return;
     const finished = { ...draft.workout, date: new Date().toISOString(), exercises };
     const next = [...workouts, finished];
@@ -181,6 +197,9 @@ export default function App() {
               workoutCount={workouts.filter((w) => !isDemoWorkout(w)).length}
               onExport={exportBackup}
               onRestore={restoreBackup}
+              customExercises={customList}
+              workouts={workouts}
+              onRemoveCustomExercise={(id) => changeCustomExercises(customList.filter((e) => e.id !== id))}
               onSaveApiKey={async (key) => {
                 await storage.saveApiKey(key);
                 setApiKey(key);
@@ -205,6 +224,7 @@ export default function App() {
               onFinish={finishWorkout}
               onDelete={(id) => changeWorkouts(workouts.filter((w) => w.id !== id))}
               onOpenProfile={() => setTab('Profile')}
+              onCreateExercise={(exercise) => changeCustomExercises([...customList, exercise])}
               onSetDone={(exerciseId) => {
                 tap();
                 startRest(restSecondsFor(exerciseId));

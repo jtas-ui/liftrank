@@ -3,11 +3,21 @@ import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from '
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { generateWorkout } from '../ai';
 import { shortDate } from '../Chart';
-import { EXERCISES, getExercise } from '../exercises';
+import {
+  allExercises,
+  EQUIPMENT,
+  type Equipment,
+  type Exercise,
+  getExercise,
+  GROUPS,
+  makeCustomExercise,
+  type MuscleGroup,
+} from '../exercises';
 import { BAR, platesPerSide } from '../plates';
 import { plannedExercise } from '../progression';
 import type { Draft } from '../storage';
-import type { LoggedExercise, Profile, SetEntry, Workout } from '../types';
+import type { Effort, LoggedExercise, Profile, SetEntry, Workout } from '../types';
+import { warmupSets } from '../warmup';
 import { Body, Button, Card, Chip, colors, ConfirmButton, ErrorText, Field, Heading, NumberField, Title } from '../ui';
 import { formatNumber, fromUnit, toUnit } from '../units';
 
@@ -24,7 +34,22 @@ interface Props {
   onSetDone: (exerciseId: string) => void;
   onDelete: (id: string) => void;
   onOpenProfile: () => void;
+  onCreateExercise: (exercise: Exercise) => void;
 }
+
+const EFFORTS: { value: Effort; label: string }[] = [
+  { value: 'easy', label: 'Easy' },
+  { value: 'good', label: 'Just right' },
+  { value: 'hard', label: 'Hard' },
+  { value: 'max', label: 'All-out' },
+];
+
+const EQUIPMENT_LABEL: Record<Equipment, string> = {
+  barbell: 'Barbell',
+  dumbbell: 'Dumbbell',
+  machine: 'Machine or cable',
+  bodyweight: 'Bodyweight',
+};
 
 export function TrainScreen(props: Props) {
   return props.draft ? <ActiveWorkout {...props} draft={props.draft} /> : <StartWorkout {...props} />;
@@ -111,9 +136,15 @@ function repeatWorkout(workout: Workout, workouts: Workout[], profile: Profile):
   );
 }
 
-function describeSets(sets: SetEntry[], profile: Profile): string {
-  return sets
+function describeSets(exercise: LoggedExercise, profile: Profile): string {
+  const working = exercise.sets.filter((s) => !s.warmup);
+  const warmups = exercise.sets.length - working.length;
+  const text = working
     .map((s) => (s.weightKg ? `${formatNumber(toUnit(s.weightKg, profile.unit))} × ${s.reps}` : `${s.reps} reps`))
+    .join(', ');
+  const felt = EFFORTS.find((e) => e.value === exercise.effort)?.label;
+  return [text, warmups ? `after ${warmups} warm-up ${warmups === 1 ? 'set' : 'sets'}` : '', felt ? `felt ${felt.toLowerCase()}` : '']
+    .filter(Boolean)
     .join(', ');
 }
 
@@ -140,7 +171,7 @@ function HistoryCard({ workout, profile, onDelete, onRepeat }: {
           {workout.exercises.map((e, i) => (
             <View key={i}>
               <Body>{getExercise(e.exerciseId).name}</Body>
-              <Body muted>{describeSets(e.sets, profile)}</Body>
+              <Body muted>{describeSets(e, profile)}</Body>
             </View>
           ))}
           <Button kind="secondary" label="Repeat this workout" onPress={onRepeat} />
@@ -151,18 +182,22 @@ function HistoryCard({ workout, profile, onDelete, onRepeat }: {
   );
 }
 
-function ActiveWorkout({ draft, profile, workouts, onDraft, onFinish, onSetDone }: Props & { draft: Draft }) {
+function ActiveWorkout({ draft, profile, workouts, onDraft, onFinish, onSetDone, onCreateExercise }: Props & { draft: Draft }) {
   const [picking, setPicking] = useState(false);
   const { workout } = draft;
-  const doneCount = workout.exercises.reduce((n, e) => n + e.sets.filter((s) => s.done).length, 0);
+  const doneCount = workout.exercises.reduce((n, e) => n + e.sets.filter((s) => s.done && !s.warmup).length, 0);
 
   const setExercises = (exercises: LoggedExercise[]) => onDraft({ ...draft, workout: { ...workout, exercises } });
-  const updateSets = (index: number, sets: SetEntry[]) =>
+  const updateExercise = (index: number, change: Partial<LoggedExercise>) =>
     setExercises(
-      sets.length
-        ? workout.exercises.map((e, i) => (i === index ? { ...e, sets } : e))
-        : workout.exercises.filter((_, i) => i !== index),
+      change.sets && !change.sets.some((s) => !s.warmup)
+        ? workout.exercises.filter((_, i) => i !== index)
+        : workout.exercises.map((e, i) => (i === index ? { ...e, ...change } : e)),
     );
+  const addExercise = (id: string) => {
+    setExercises([...workout.exercises, plannedExercise(workouts, id, profile.unit)]);
+    setPicking(false);
+  };
 
   return (
     <>
@@ -173,7 +208,8 @@ function ActiveWorkout({ draft, profile, workouts, onDraft, onFinish, onSetDone 
           key={`${exercise.exerciseId}-${i}`}
           exercise={exercise}
           profile={profile}
-          onChange={(sets) => updateSets(i, sets)}
+          onChange={(sets) => updateExercise(i, { sets })}
+          onEffort={(effort) => updateExercise(i, { effort })}
           onSetDone={() => onSetDone(exercise.exerciseId)}
         />
       ))}
@@ -187,20 +223,20 @@ function ActiveWorkout({ draft, profile, workouts, onDraft, onFinish, onSetDone 
           <ScrollView contentContainerStyle={{ padding: 16, gap: 8 }}>
             <Title>Add exercise</Title>
             <Button kind="secondary" label="Cancel" onPress={() => setPicking(false)} />
-            {EXERCISES.map((e) => (
-              <Pressable
-                key={e.id}
-                accessibilityRole="button"
-                style={styles.pickRow}
-                onPress={() => {
-                  setExercises([...workout.exercises, plannedExercise(workouts, e.id, profile.unit)]);
-                  setPicking(false);
-                }}
-              >
-                <Body>{e.name}</Body>
-                <Body muted>{e.group}</Body>
-              </Pressable>
-            ))}
+            <CreateExercise
+              onCreate={(exercise) => {
+                onCreateExercise(exercise);
+                addExercise(exercise.id);
+              }}
+            />
+            {[...allExercises()]
+              .sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group) || a.name.localeCompare(b.name))
+              .map((e) => (
+                <Pressable key={e.id} accessibilityRole="button" style={styles.pickRow} onPress={() => addExercise(e.id)}>
+                  <Body>{e.name}</Body>
+                  <Body muted>{e.custom ? `${e.group}, yours` : e.group}</Body>
+                </Pressable>
+              ))}
           </ScrollView>
         </SafeAreaView>
       </Modal>
@@ -208,10 +244,50 @@ function ActiveWorkout({ draft, profile, workouts, onDraft, onFinish, onSetDone 
   );
 }
 
-function ExerciseCard({ exercise, profile, onChange, onSetDone }: {
+function CreateExercise({ onCreate }: { onCreate: (exercise: Exercise) => void }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [group, setGroup] = useState<MuscleGroup>('Chest');
+  const [equipment, setEquipment] = useState<Equipment>('machine');
+  const [error, setError] = useState<string | null>(null);
+  if (!open) return <Button kind="secondary" label="Create your own exercise" onPress={() => setOpen(true)} />;
+  return (
+    <Card>
+      <Heading>New exercise</Heading>
+      <Field accessibilityLabel="Exercise name" placeholder="Name, like Hack Squat" maxLength={40} value={name} onChangeText={setName} />
+      <Body muted>Main muscle</Body>
+      <View style={styles.wrap}>
+        {GROUPS.map((g) => (
+          <Chip key={g} label={g} selected={group === g} onPress={() => setGroup(g)} />
+        ))}
+      </View>
+      <Body muted>Equipment</Body>
+      <View style={styles.wrap}>
+        {EQUIPMENT.map((e) => (
+          <Chip key={e} label={EQUIPMENT_LABEL[e]} selected={equipment === e} onPress={() => setEquipment(e)} />
+        ))}
+      </View>
+      {error && <ErrorText>{error}</ErrorText>}
+      <Button
+        label="Create and add"
+        disabled={!name.trim()}
+        onPress={() => {
+          try {
+            onCreate(makeCustomExercise(name, group, equipment));
+          } catch (e) {
+            setError(e instanceof Error ? e.message : 'Could not create the exercise.');
+          }
+        }}
+      />
+    </Card>
+  );
+}
+
+function ExerciseCard({ exercise, profile, onChange, onEffort, onSetDone }: {
   exercise: LoggedExercise;
   profile: Profile;
   onChange: (sets: SetEntry[]) => void;
+  onEffort: (effort: Effort | undefined) => void;
   onSetDone: () => void;
 }) {
   const info = getExercise(exercise.exerciseId);
@@ -219,6 +295,10 @@ function ExerciseCard({ exercise, profile, onChange, onSetDone }: {
   const { unit } = profile;
   const [showPlates, setShowPlates] = useState(false);
   const heaviest = Math.max(...sets.map((s) => s.weightKg));
+  const hasWarmups = sets.some((s) => s.warmup);
+  const workingDone = sets.some((s) => s.done && !s.warmup);
+  const suggestedWarmups = hasWarmups ? [] : warmupSets(heaviest, info, unit);
+  let working = 0;
 
   const setWeight = (index: number, value: number | null) => {
     const weightKg = value === null ? 0 : fromUnit(value, unit);
@@ -246,11 +326,14 @@ function ExerciseCard({ exercise, profile, onChange, onSetDone }: {
       </View>
       {sets.map((set, i) => {
         const ready = set.reps > 0 && (set.weightKg > 0 || info.equipment === 'bodyweight');
+        const name = set.warmup ? `Warm-up ${i + 1}` : `Set ${++working}`;
         return (
           <View key={i} style={styles.setRow}>
-            <Text style={styles.setNumber}>{i + 1}</Text>
+            <Text style={[styles.setNumber, set.warmup && { color: colors.repsLine }]} accessibilityLabel={name}>
+              {set.warmup ? 'W' : working}
+            </Text>
             <NumberField
-              label={`Set ${i + 1} weight in ${unit}`}
+              label={`${name} weight in ${unit}`}
               decimal
               blankZero
               value={toUnit(set.weightKg, unit)}
@@ -258,7 +341,7 @@ function ExerciseCard({ exercise, profile, onChange, onSetDone }: {
               style={styles.cell}
             />
             <NumberField
-              label={`Set ${i + 1} reps`}
+              label={`${name} reps`}
               blankZero
               value={set.reps}
               onChange={(v) => update(i, { reps: v ?? 0 })}
@@ -266,12 +349,13 @@ function ExerciseCard({ exercise, profile, onChange, onSetDone }: {
             />
             <Pressable
               accessibilityRole="checkbox"
-              accessibilityLabel={`Set ${i + 1} done`}
+              accessibilityLabel={`${name} done`}
               accessibilityState={{ checked: set.done, disabled: !ready }}
               disabled={!ready}
               onPress={() => {
                 update(i, { done: !set.done });
-                if (!set.done) onSetDone();
+                // Warm-ups need only a short breather, so they don't start the rest timer.
+                if (!set.done && !set.warmup) onSetDone();
               }}
               style={[styles.check, set.done && ready && { backgroundColor: colors.good, borderColor: colors.good }, !ready && { opacity: 0.4 }]}
             >
@@ -282,12 +366,33 @@ function ExerciseCard({ exercise, profile, onChange, onSetDone }: {
       })}
       {showPlates && <PlateLine weightKg={heaviest} profile={profile} />}
       <View style={styles.wrap}>
-        <Chip label="Add set" onPress={() => onChange([...sets, { ...sets[sets.length - 1], done: false }])} />
-        <Chip label={sets.length > 1 ? 'Remove set' : 'Remove exercise'} onPress={() => onChange(sets.slice(0, -1))} />
+        <Chip label="Add set" onPress={() => onChange([...sets, { ...sets[sets.length - 1], warmup: undefined, done: false }])} />
+        <Chip
+          label={working > 1 || sets[sets.length - 1].warmup ? 'Remove set' : 'Remove exercise'}
+          onPress={() => onChange(sets.slice(0, -1))}
+        />
+        {suggestedWarmups.length > 0 && (
+          <Chip label="Add warm-up" onPress={() => onChange([...suggestedWarmups, ...sets])} />
+        )}
         {info.equipment === 'barbell' && heaviest > 0 && (
           <Chip label="Plates" selected={showPlates} onPress={() => setShowPlates(!showPlates)} />
         )}
       </View>
+      {workingDone && (
+        <View style={styles.effort} accessibilityRole="radiogroup" accessibilityLabel="How hard was that?">
+          <Body muted>How hard was that? Your next suggestion uses this.</Body>
+          <View style={styles.wrap}>
+            {EFFORTS.map((e) => (
+              <Chip
+                key={e.value}
+                label={e.label}
+                selected={exercise.effort === e.value}
+                onPress={() => onEffort(exercise.effort === e.value ? undefined : e.value)}
+              />
+            ))}
+          </View>
+        </View>
+      )}
     </Card>
   );
 }
@@ -310,6 +415,7 @@ function PlateLine({ weightKg, profile }: { weightKg: number; profile: Profile }
 const styles = StyleSheet.create({
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   plates: { backgroundColor: colors.raised, borderRadius: 10, padding: 12, gap: 4 },
+  effort: { gap: 8, borderTopWidth: 1, borderTopColor: colors.line, paddingTop: 12 },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44 },
   pickRow: {
     minHeight: 48,

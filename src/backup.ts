@@ -1,18 +1,21 @@
-import { isKnownExercise } from './exercises';
-import type { BodyweightEntry, LoggedExercise, Profile, SetEntry, Workout } from './types';
+import { type Exercise, isBuiltInExercise, readCustomExercise } from './exercises';
+import type { BodyweightEntry, Effort, LoggedExercise, Profile, SetEntry, Workout } from './types';
 
 const APP = 'LiftRank';
 const VERSION = 1;
+const EFFORTS: Effort[] = ['easy', 'good', 'hard', 'max'];
 
 export interface BackupData {
   profile: Profile;
   workouts: Workout[];
   bodyweights: BodyweightEntry[];
+  customExercises: Exercise[];
 }
 
 /** The API key is deliberately left out: a backup file can end up anywhere. */
 export function makeBackup(data: BackupData, now = new Date()): string {
-  return JSON.stringify({ app: APP, version: VERSION, exportedAt: now.toISOString(), ...data });
+  const customExercises = data.customExercises.map(({ id, name, group, equipment }) => ({ id, name, group, equipment }));
+  return JSON.stringify({ app: APP, version: VERSION, exportedAt: now.toISOString(), ...data, customExercises });
 }
 
 export function backupFileName(now = new Date()): string {
@@ -30,21 +33,28 @@ function readSet(raw: any): SetEntry | null {
     reps: Math.round(raw.reps),
     ...(isNumber(raw.targetReps) ? { targetReps: Math.round(raw.targetReps) } : {}),
     done: raw.done === true,
+    ...(raw.warmup === true ? { warmup: true } : {}),
   };
 }
 
-function readExercise(raw: any): LoggedExercise | null {
-  // An exercise this version of the app does not know would crash the screens, so it is skipped.
-  if (!raw || typeof raw.exerciseId !== 'string' || !isKnownExercise(raw.exerciseId) || !Array.isArray(raw.sets)) {
-    return null;
-  }
+function readExercise(raw: any, known: (id: string) => boolean): LoggedExercise | null {
+  // An exercise this version of the app does not know would show up as "Removed exercise", so it is skipped.
+  if (!raw || typeof raw.exerciseId !== 'string' || !known(raw.exerciseId) || !Array.isArray(raw.sets)) return null;
   const sets = raw.sets.map(readSet).filter((s: SetEntry | null): s is SetEntry => s !== null);
-  return sets.length ? { exerciseId: raw.exerciseId, sets, ...(typeof raw.note === 'string' ? { note: raw.note } : {}) } : null;
+  if (!sets.length) return null;
+  return {
+    exerciseId: raw.exerciseId,
+    sets,
+    ...(typeof raw.note === 'string' ? { note: raw.note } : {}),
+    ...(EFFORTS.includes(raw.effort) ? { effort: raw.effort } : {}),
+  };
 }
 
-function readWorkout(raw: any): Workout | null {
+function readWorkout(raw: any, known: (id: string) => boolean): Workout | null {
   if (!raw || typeof raw.id !== 'string' || !isDate(raw.date) || !Array.isArray(raw.exercises)) return null;
-  const exercises = raw.exercises.map(readExercise).filter((e: LoggedExercise | null): e is LoggedExercise => e !== null);
+  const exercises = raw.exercises
+    .map((e: any) => readExercise(e, known))
+    .filter((e: LoggedExercise | null): e is LoggedExercise => e !== null);
   return exercises.length
     ? { id: raw.id, date: raw.date, title: typeof raw.title === 'string' ? raw.title : 'Workout', exercises }
     : null;
@@ -54,6 +64,12 @@ function readProfile(raw: any): Profile | null {
   if (!raw || (raw.sex !== 'male' && raw.sex !== 'female') || (raw.unit !== 'lb' && raw.unit !== 'kg')) return null;
   if (!isNumber(raw.age) || !isNumber(raw.heightCm) || !isNumber(raw.weightKg)) return null;
   return { sex: raw.sex, unit: raw.unit, age: raw.age, heightCm: raw.heightCm, weightKg: raw.weightKg };
+}
+
+/** Custom exercises from storage or a backup, with damaged entries and repeated ids dropped. */
+export function readCustomExercises(raw: unknown): Exercise[] {
+  const list = (Array.isArray(raw) ? raw : []).map(readCustomExercise).filter((e): e is Exercise => e !== null);
+  return list.filter((e, i) => list.findIndex((other) => other.id === e.id) === i);
 }
 
 export interface RestoreResult extends BackupData {
@@ -75,10 +91,14 @@ export function readBackup(text: string): RestoreResult {
   }
   const profile = readProfile(raw.profile);
   if (!profile) throw new Error('The profile in this backup is damaged.');
+  const customExercises = readCustomExercises(raw.customExercises);
+  const customIds = new Set(customExercises.map((e) => e.id));
+  // Only what this file itself defines counts, not custom exercises already on this phone.
+  const known = (id: string) => isBuiltInExercise(id) || customIds.has(id);
   const rawWorkouts: unknown[] = Array.isArray(raw.workouts) ? raw.workouts : [];
-  const workouts = rawWorkouts.map(readWorkout).filter((w): w is Workout => w !== null);
+  const workouts = rawWorkouts.map((w) => readWorkout(w, known)).filter((w): w is Workout => w !== null);
   const bodyweights: BodyweightEntry[] = (Array.isArray(raw.bodyweights) ? raw.bodyweights : [])
     .filter((e: any) => e && isDate(e.date) && isNumber(e.weightKg))
     .map((e: any) => ({ date: e.date, weightKg: e.weightKg }));
-  return { profile, workouts, bodyweights, skipped: rawWorkouts.length - workouts.length };
+  return { profile, workouts, bodyweights, customExercises, skipped: rawWorkouts.length - workouts.length };
 }

@@ -17,12 +17,18 @@ export interface SetEntry {
   /** What the plan asked for, if this set came from a plan. */
   targetReps?: number;
   done: boolean;
+  /** Warm-up sets never count toward progression, records, XP or quests. */
+  warmup?: boolean;
 }
+
+/** "How hard was that?" after an exercise; feeds the next suggestion. */
+export type Effort = 'easy' | 'good' | 'hard' | 'max';
 
 export interface LoggedExercise {
   exerciseId: string;
   sets: SetEntry[];
   note?: string;
+  effort?: Effort;
 }
 
 export interface BodyweightEntry {

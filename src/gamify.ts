@@ -1,4 +1,4 @@
-import { getExercise } from './exercises';
+import { getExercise, GROUPS, type MuscleGroup } from './exercises';
 import { computeStanding, estimateOneRepMax, RANKED_LIFTS, TIERS } from './ranks';
 import type { Profile, SetEntry, Unit, Workout } from './types';
 
@@ -11,7 +11,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const KG_PER_LB = 1 / 2.2046226218;
 
 const byDate = (workouts: Workout[]) => [...workouts].sort((a, b) => a.date.localeCompare(b.date));
-const doneSets = (sets: SetEntry[]) => sets.filter((s) => s.done && s.reps > 0);
+const doneSets = (sets: SetEntry[]) => sets.filter((s) => s.done && s.reps > 0 && !s.warmup);
 
 // ---------- personal records ----------
 
@@ -149,6 +149,37 @@ export function weeklyStreak(workouts: Workout[], now = new Date()): Streak {
     best = Math.max(best, run);
   }
   return { current, best, trainedThisWeek };
+}
+
+// ---------- muscle balance ----------
+
+export interface MuscleSets {
+  group: MuscleGroup;
+  /** Working sets this week so far. */
+  thisWeek: number;
+  /** Average working sets per week over the four weeks before this one. */
+  average: number;
+}
+
+/** Working sets per muscle group, counted by each exercise's main muscle. */
+export function muscleBalance(workouts: Workout[], now = new Date()): MuscleSets[] {
+  const thisWeek = weekNumber(now);
+  const current = new Map<MuscleGroup, number>();
+  const before = new Map<MuscleGroup, number>();
+  for (const w of workouts) {
+    const age = thisWeek - weekNumber(w.date);
+    if (age < 0 || age > 4) continue;
+    const into = age === 0 ? current : before;
+    for (const e of w.exercises) {
+      const group = getExercise(e.exerciseId).group;
+      into.set(group, (into.get(group) ?? 0) + doneSets(e.sets).length);
+    }
+  }
+  return GROUPS.map((group) => ({
+    group,
+    thisWeek: current.get(group) ?? 0,
+    average: Math.round(((before.get(group) ?? 0) / 4) * 10) / 10,
+  }));
 }
 
 // ---------- weekly quests ----------

@@ -1,20 +1,26 @@
 import { getExercise } from './exercises';
 import { bestOneRepMax, estimateOneRepMax, weightForReps } from './ranks';
-import type { LoggedExercise, SetEntry, Unit, Workout } from './types';
+import type { Effort, LoggedExercise, SetEntry, Unit, Workout } from './types';
 import { fromUnit, progressionStep, roundToPlates } from './units';
 
 export interface Session {
   date: string;
   sets: SetEntry[];
+  effort?: Effort;
 }
 
-/** Completed sets of one exercise, oldest session first. */
+/** Completed working sets of one exercise (warm-ups left out), oldest session first. */
 export function sessionsFor(workouts: Workout[], exerciseId: string): Session[] {
   return workouts
-    .map((w) => ({
-      date: w.date,
-      sets: w.exercises.filter((e) => e.exerciseId === exerciseId).flatMap((e) => e.sets.filter((s) => s.done)),
-    }))
+    .map((w) => {
+      const logged = w.exercises.filter((e) => e.exerciseId === exerciseId);
+      const effort = [...logged].reverse().find((e) => e.effort)?.effort;
+      return {
+        date: w.date,
+        sets: logged.flatMap((e) => e.sets.filter((s) => s.done && !s.warmup)),
+        ...(effort ? { effort } : {}),
+      };
+    })
     .filter((s) => s.sets.length > 0)
     .sort((a, b) => a.date.localeCompare(b.date));
 }
@@ -45,8 +51,22 @@ function missedTarget(session: Session): boolean {
 }
 
 /**
+ * Hitting every rep but rating it hard means staying put once; a second hard session at the same
+ * weight shows it has settled in, so the weight goes up after all. All-out ("max") always stays.
+ */
+function holdAfterHardSession(sessions: Session[], weight: number): boolean {
+  const last = sessions[sessions.length - 1];
+  if (last.effort === 'max') return true;
+  if (last.effort !== 'hard') return false;
+  const previous = sessions[sessions.length - 2];
+  const hardBefore =
+    previous && previous.effort === 'hard' && !missedTarget(previous) && Math.abs(topWeight(previous) - weight) < weight * 0.02 + 0.01;
+  return !hardBefore;
+}
+
+/**
  * What to do next time, from what actually happened last time:
- *  - hit every target rep   -> add weight
+ *  - hit every target rep   -> add weight (twice the step if it felt easy, none if it was a grind)
  *  - missed some reps       -> repeat the weight
  *  - missed twice in a row  -> drop about 10% and build back up
  */
@@ -60,11 +80,29 @@ export function suggestNext(workouts: Workout[], exerciseId: string, unit: Unit)
   const weight = topWeight(last);
   const lowestReps = Math.min(...working.map((s) => s.reps));
   const target = working[0].targetReps ?? lowestReps;
+  const hold = !missedTarget(last) && holdAfterHardSession(sessions, weight);
+  const easy = last.effort === 'easy';
 
   if (weight === 0) {
-    return missedTarget(last)
-      ? { weightKg: 0, reps: target, sets, reason: 'Missed a few reps last time, so match the same target.' }
+    if (missedTarget(last)) {
+      return { weightKg: 0, reps: target, sets, reason: 'Missed a few reps last time, so match the same target.' };
+    }
+    if (hold) return { weightKg: 0, reps: lowestReps, sets, reason: 'That was hard last time, so match it before adding reps.' };
+    return easy
+      ? { weightKg: 0, reps: lowestReps + 2, sets, reason: 'Felt easy last time, so go for two more.' }
       : { weightKg: 0, reps: lowestReps + 1, sets, reason: 'Hit every rep last time, so go for one more.' };
+  }
+
+  if (hold) {
+    return {
+      weightKg: weight,
+      reps: target,
+      sets,
+      reason:
+        last.effort === 'max'
+          ? 'Hit every rep, but it took everything. Repeat this weight.'
+          : 'Hit every rep, but it was hard. Repeat it once before adding weight.',
+    };
   }
 
   if (missedTarget(last)) {
@@ -85,13 +123,19 @@ export function suggestNext(workouts: Workout[], exerciseId: string, unit: Unit)
   const step = fromUnit(progressionStep(exercise, unit), unit);
   // On light lifts a full plate jump is too big, so earn it with extra reps first.
   if (step > weight * 0.1 && lowestReps < MAX_REPS_BEFORE_ADDING_WEIGHT) {
-    return { weightKg: weight, reps: lowestReps + 1, sets, reason: 'Add a rep before the next weight jump.' };
+    const add = easy ? Math.min(2, MAX_REPS_BEFORE_ADDING_WEIGHT - lowestReps) : 1;
+    return {
+      weightKg: weight,
+      reps: lowestReps + add,
+      sets,
+      reason: easy ? 'Felt easy, so add two reps before the next weight jump.' : 'Add a rep before the next weight jump.',
+    };
   }
   return {
-    weightKg: roundToPlates(weight + step, unit),
+    weightKg: roundToPlates(weight + step * (easy ? 2 : 1), unit),
     reps: target,
     sets,
-    reason: 'Hit every rep last time, so add weight.',
+    reason: easy ? 'Felt easy last time, so take a bigger jump.' : 'Hit every rep last time, so add weight.',
   };
 }
 
