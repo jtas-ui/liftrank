@@ -2,6 +2,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect, useMemo, useState } from 'react';
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { isDemoWorkout, makeDemoWorkouts } from './src/demo';
 import { computeStanding, type Standing } from './src/ranks';
 import { RankBadge } from './src/RankBadge';
 import { ProfileScreen } from './src/screens/ProfileScreen';
@@ -46,6 +47,7 @@ export default function App() {
   }, []);
 
   const standing = useMemo(() => (profile ? computeStanding(profile, workouts) : null), [profile, workouts]);
+  const hasSampleData = workouts.some(isDemoWorkout);
 
   const persist = (save: Promise<void>) => {
     save.then(() => setSaveFailed(false)).catch(() => setSaveFailed(true));
@@ -87,6 +89,11 @@ export default function App() {
           automaticallyAdjustKeyboardInsets
         >
           {saveFailed && <Body>Your data could not be saved or loaded. Restart the app before logging more.</Body>}
+          {hasSampleData && tab !== 'Profile' && (
+            <Pressable accessibilityRole="button" onPress={() => setTab('Profile')} style={styles.sampleBanner}>
+              <Text style={styles.sampleText}>Showing sample workouts. Remove them in Profile.</Text>
+            </Pressable>
+          )}
           {!profile || !standing || tab === 'Profile' ? (
             <ProfileScreen
               key={profile ? 'edit' : 'setup'}
@@ -100,6 +107,13 @@ export default function App() {
                 await storage.saveApiKey(key);
                 setApiKey(key);
               }}
+              hasSampleData={hasSampleData}
+              onLoadSampleData={() => {
+                if (!profile) return;
+                changeWorkouts([...makeDemoWorkouts(profile), ...workouts]);
+                setTab('Rank');
+              }}
+              onRemoveSampleData={() => changeWorkouts(workouts.filter((w) => !isDemoWorkout(w)))}
             />
           ) : tab === 'Rank' ? (
             <RankScreen standing={standing} unit={profile.unit} onTrain={() => setTab('Train')} />
@@ -192,6 +206,8 @@ const styles = StyleSheet.create({
     // Keeps the browser preview phone-sized.
     ...(Platform.OS === 'web' ? { width: '100%', maxWidth: 480, alignSelf: 'center' as const } : {}),
   },
+  sampleBanner: { backgroundColor: colors.raised, borderRadius: 12, padding: 12, minHeight: 44, justifyContent: 'center' },
+  sampleText: { color: colors.text, fontSize: 14, fontWeight: '600', textAlign: 'center' },
   tabs: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: colors.line },
   tab: { flex: 1, minHeight: 52, alignItems: 'center', justifyContent: 'center', gap: 6 },
   tabMark: { width: 24, height: 3, borderRadius: 2, backgroundColor: 'transparent' },

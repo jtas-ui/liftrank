@@ -24,7 +24,7 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
-    "test": "tsc src/ai.ts src/progression.ts src/ranks.ts src/units.ts --outDir .test-build --module commonjs --moduleResolution bundler --target es2022 --lib es2022,dom --strict --skipLibCheck --ignoreConfig && node --test tests/"
+    "test": "tsc src/ai.ts src/demo.ts src/progression.ts src/ranks.ts src/units.ts --outDir .test-build --module commonjs --moduleResolution bundler --target es2022 --lib es2022,dom --strict --skipLibCheck --ignoreConfig && node --test tests/"
   },
   "private": true
 }

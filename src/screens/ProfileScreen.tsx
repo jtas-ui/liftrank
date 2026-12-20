@@ -1,17 +1,20 @@
 import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import type { Profile, Sex, Unit } from '../types';
-import { Body, Button, Card, Chip, ErrorText, Field, Heading, NumberField, Title } from '../ui';
+import { Body, Button, Card, Chip, ConfirmButton, ErrorText, Field, Heading, NumberField, Title } from '../ui';
 import { fromUnit, toUnit } from '../units';
 
 const CM_PER_INCH = 2.54;
 
-export function ProfileScreen({ profile, hasApiKey, onSave, onSaveApiKey }: {
+export function ProfileScreen({ profile, hasApiKey, onSave, onSaveApiKey, hasSampleData, onLoadSampleData, onRemoveSampleData }: {
   /** Null on first launch. */
   profile: Profile | null;
   hasApiKey: boolean;
   onSave: (profile: Profile) => void;
   onSaveApiKey: (key: string | null) => Promise<void>;
+  hasSampleData: boolean;
+  onLoadSampleData: () => void;
+  onRemoveSampleData: () => void;
 }) {
   const [sex, setSex] = useState<Sex | null>(profile?.sex ?? null);
   const [unit, setUnit] = useState<Unit>(profile?.unit ?? 'lb');
@@ -79,6 +82,25 @@ export function ProfileScreen({ profile, hasApiKey, onSave, onSaveApiKey }: {
         <Button label={profile ? 'Save' : 'Continue'} onPress={save} />
       </Card>
       {profile && <ApiKeyCard hasApiKey={hasApiKey} onSaveApiKey={onSaveApiKey} />}
+      {profile && (
+        <Card>
+          <Heading>Sample data</Heading>
+          {hasSampleData ? (
+            <>
+              <Body muted>Six weeks of sample workouts are loaded. Removing them keeps anything you logged yourself.</Body>
+              <ConfirmButton label="Remove sample workouts" confirmLabel="Tap again to remove" onConfirm={onRemoveSampleData} />
+            </>
+          ) : (
+            <>
+              <Body muted>
+                Try every screen before you train: this adds six weeks of sample workouts sized to your profile. Remove
+                them here any time.
+              </Body>
+              <Button kind="secondary" label="Load sample workouts" onPress={onLoadSampleData} />
+            </>
+          )}
+        </Card>
+      )}
     </>
   );
 }

@@ -5,6 +5,7 @@ const ranks = require('../.test-build/ranks.js');
 const progression = require('../.test-build/progression.js');
 const units = require('../.test-build/units.js');
 const ai = require('../.test-build/ai.js');
+const demo = require('../.test-build/demo.js');
 
 const LB = 2.2046226218;
 const lb = (v) => v / LB;
@@ -137,6 +138,20 @@ test('the automatic suggestion is never above the AI weight cap', () => {
       }
     }
   }
+});
+
+test('sample data gives a full rank for any profile and can be told apart from real workouts', () => {
+  for (const p of [profile, { ...profile, sex: 'female', weightKg: 60, unit: 'kg' }, { ...profile, weightKg: 120 }]) {
+    const sample = demo.makeDemoWorkouts(p);
+    assert.equal(sample.length, 14);
+    assert.ok(sample.every(demo.isDemoWorkout));
+    assert.ok(sample.every((w) => new Date(w.date).getTime() < Date.now()));
+    const standing = ranks.computeStanding(p, sample);
+    assert.ok(standing.overall, 'expected an overall rank');
+    assert.ok(['Silver', 'Gold', 'Platinum'].includes(standing.overall.rank.tier.name), standing.overall.rank.label);
+    assert.ok(progression.suggestNext(sample, 'bench', p.unit));
+  }
+  assert.equal(demo.isDemoWorkout(workout('bench', daysAgo(1), [100, 5])), false);
 });
 
 test('the AI prompt contains history and is valid JSON plus the request', () => {
