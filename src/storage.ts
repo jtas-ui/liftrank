@@ -1,0 +1,62 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
+import type { Profile, Workout } from './types';
+
+const KEYS = {
+  profile: 'liftrank.profile',
+  workouts: 'liftrank.workouts',
+  draft: 'liftrank.draft',
+} as const;
+
+const API_KEY_NAME = 'liftrank.anthropic-api-key';
+
+export interface Draft {
+  workout: Workout;
+  summary?: string;
+}
+
+async function read<T>(key: string): Promise<T | null> {
+  const raw = await AsyncStorage.getItem(key);
+  if (raw === null) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    // Keep the damaged text so the next save does not destroy the only copy.
+    await AsyncStorage.setItem(`${key}.damaged`, raw);
+    return null;
+  }
+}
+
+async function write(key: string, value: unknown): Promise<void> {
+  if (value === null) await AsyncStorage.removeItem(key);
+  else await AsyncStorage.setItem(key, JSON.stringify(value));
+}
+
+export async function loadAll() {
+  const [profile, workouts, draft] = await Promise.all([
+    read<Profile>(KEYS.profile),
+    read<Workout[]>(KEYS.workouts),
+    read<Draft>(KEYS.draft),
+  ]);
+  return { profile, workouts: workouts ?? [], draft };
+}
+
+export const saveProfile = (profile: Profile) => write(KEYS.profile, profile);
+export const saveWorkouts = (workouts: Workout[]) => write(KEYS.workouts, workouts);
+export const saveDraft = (draft: Draft | null) => write(KEYS.draft, draft);
+
+// The key lives in the iPhone keychain. The browser preview has no safe place for it, so there it
+// is only held in memory.
+let webApiKey: string | null = null;
+
+export async function loadApiKey(): Promise<string | null> {
+  if (Platform.OS === 'web') return webApiKey;
+  return SecureStore.getItemAsync(API_KEY_NAME);
+}
+
+export async function saveApiKey(key: string | null): Promise<void> {
+  if (Platform.OS === 'web') webApiKey = key;
+  else if (key) await SecureStore.setItemAsync(API_KEY_NAME, key);
+  else await SecureStore.deleteItemAsync(API_KEY_NAME);
+}

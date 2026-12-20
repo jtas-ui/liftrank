@@ -1,0 +1,144 @@
+import { useState } from 'react';
+import { StyleSheet, View } from 'react-native';
+import type { Profile, Sex, Unit } from '../types';
+import { Body, Button, Card, Chip, ErrorText, Field, Heading, NumberField, Title } from '../ui';
+import { fromUnit, toUnit } from '../units';
+
+const CM_PER_INCH = 2.54;
+
+export function ProfileScreen({ profile, hasApiKey, onSave, onSaveApiKey }: {
+  /** Null on first launch. */
+  profile: Profile | null;
+  hasApiKey: boolean;
+  onSave: (profile: Profile) => void;
+  onSaveApiKey: (key: string | null) => Promise<void>;
+}) {
+  const [sex, setSex] = useState<Sex | null>(profile?.sex ?? null);
+  const [unit, setUnit] = useState<Unit>(profile?.unit ?? 'lb');
+  const [age, setAge] = useState<number | null>(profile?.age ?? null);
+  const [heightCm, setHeightCm] = useState<number | null>(profile?.heightCm ?? null);
+  const [weightKg, setWeightKg] = useState<number | null>(profile?.weightKg ?? null);
+  const [message, setMessage] = useState<{ error: boolean; text: string } | null>(null);
+
+  const totalInches = heightCm === null ? null : Math.round(heightCm / CM_PER_INCH);
+  const feet = totalInches === null ? null : Math.floor(totalInches / 12);
+  const inches = totalInches === null ? null : totalInches % 12;
+  const setImperial = (ft: number | null, inch: number | null) =>
+    setHeightCm(ft === null && inch === null ? null : ((ft ?? 0) * 12 + (inch ?? 0)) * CM_PER_INCH);
+
+  const save = () => {
+    const fail = (text: string) => setMessage({ error: true, text });
+    if (!sex) return fail('Pick male or female. The strength formula needs one of the two.');
+    if (age === null || age < 13 || age > 100) return fail('Enter an age from 13 to 100.');
+    if (heightCm === null || heightCm < 120 || heightCm > 230) return fail('Enter your full height.');
+    if (weightKg === null || weightKg < 35 || weightKg > 250) return fail('Enter your body weight.');
+    setMessage({ error: false, text: 'Saved.' });
+    onSave({ sex, unit, age, heightCm, weightKg });
+  };
+
+  return (
+    <>
+      <Title>{profile ? 'Profile' : 'Set up your profile'}</Title>
+      <Card>
+        <Body muted>Your rank compares your lifts with other lifters of your size, sex and age.</Body>
+        <View style={styles.row}>
+          <Chip label="Male" selected={sex === 'male'} onPress={() => setSex('male')} />
+          <Chip label="Female" selected={sex === 'female'} onPress={() => setSex('female')} />
+        </View>
+        <View style={styles.row}>
+          <Chip label="lb, ft" selected={unit === 'lb'} onPress={() => setUnit('lb')} />
+          <Chip label="kg, cm" selected={unit === 'kg'} onPress={() => setUnit('kg')} />
+        </View>
+        <Labeled label="Age">
+          <NumberField label="Age" value={age} onChange={setAge} style={styles.number} />
+        </Labeled>
+        {unit === 'lb' ? (
+          <Labeled label="Height">
+            <NumberField label="Height, feet" value={feet} onChange={(v) => setImperial(v, inches)} style={styles.number} />
+            <Body muted>ft</Body>
+            <NumberField label="Height, inches" blankZero value={inches} onChange={(v) => setImperial(feet, v)} style={styles.number} />
+            <Body muted>in</Body>
+          </Labeled>
+        ) : (
+          <Labeled label="Height">
+            <NumberField label="Height, centimeters" value={heightCm === null ? null : Math.round(heightCm)} onChange={setHeightCm} style={styles.number} />
+            <Body muted>cm</Body>
+          </Labeled>
+        )}
+        <Labeled label="Body weight">
+          <NumberField
+            label="Body weight"
+            decimal
+            value={weightKg === null ? null : toUnit(weightKg, unit)}
+            onChange={(v) => setWeightKg(v === null ? null : fromUnit(v, unit))}
+            style={styles.number}
+          />
+          <Body muted>{unit}</Body>
+        </Labeled>
+        {message && (message.error ? <ErrorText>{message.text}</ErrorText> : <Body>{message.text}</Body>)}
+        <Button label={profile ? 'Save' : 'Continue'} onPress={save} />
+      </Card>
+      {profile && <ApiKeyCard hasApiKey={hasApiKey} onSaveApiKey={onSaveApiKey} />}
+    </>
+  );
+}
+
+function ApiKeyCard({ hasApiKey, onSaveApiKey }: {
+  hasApiKey: boolean;
+  onSaveApiKey: (key: string | null) => Promise<void>;
+}) {
+  const [key, setKey] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const store = async (value: string | null) => {
+    setError(null);
+    try {
+      await onSaveApiKey(value);
+      setKey('');
+    } catch {
+      setError('Could not save the key on this phone.');
+    }
+  };
+  return (
+    <Card>
+      <Heading>AI workouts</Heading>
+      <Body muted>
+        {hasApiKey
+          ? 'Your Anthropic API key is saved on this phone. When you ask for a workout, your request, profile and recent lifts are sent to Anthropic.'
+          : 'Paste an Anthropic API key to turn on AI workouts. It stays on this phone, and each workout you generate is billed to your Anthropic account.'}
+      </Body>
+      {hasApiKey ? (
+        <Button kind="danger" label="Remove key" onPress={() => store(null)} />
+      ) : (
+        <>
+          <Field
+            accessibilityLabel="Anthropic API key"
+            placeholder="API key"
+            value={key}
+            onChangeText={setKey}
+            secureTextEntry
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          <Button kind="secondary" label="Save key" disabled={!key.trim()} onPress={() => store(key.trim())} />
+        </>
+      )}
+      {error && <ErrorText>{error}</ErrorText>}
+    </Card>
+  );
+}
+
+function Labeled({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <View style={styles.row}>
+      <View style={{ flex: 1 }}>
+        <Body>{label}</Body>
+      </View>
+      {children}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  number: { width: 72, textAlign: 'center' },
+});

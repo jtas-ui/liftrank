@@ -1,0 +1,3 @@
+# Keep LF line endings in the repository so the macOS build sees the same files as Windows.
+* text=auto eol=lf
+*.png binary
