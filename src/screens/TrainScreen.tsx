@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { generateWorkout } from '../ai';
@@ -13,10 +13,12 @@ import {
   makeCustomExercise,
   type MuscleGroup,
 } from '../exercises';
+import { generateProgram } from '../coach';
 import { BAR, platesPerSide } from '../plates';
+import { nextSession, type Program, sessionExercises } from '../program';
 import { plannedExercise } from '../progression';
 import type { Draft } from '../storage';
-import type { Effort, LoggedExercise, Profile, SetEntry, Workout } from '../types';
+import type { Effort, LoggedExercise, Profile, SetEntry, Workout, WorkoutRecap } from '../types';
 import { warmupSets } from '../warmup';
 import { Body, Button, Card, Chip, colors, ConfirmButton, ErrorText, Field, Heading, NumberField, Title } from '../ui';
 import { formatNumber, fromUnit, toUnit } from '../units';
@@ -35,7 +37,17 @@ interface Props {
   onDelete: (id: string) => void;
   onOpenProfile: () => void;
   onCreateExercise: (exercise: Exercise) => void;
+  program: Program | null;
+  onProgram: (program: Program | null) => void;
+  /** Asks the AI coach for a recap of a saved workout and stores it. */
+  onRecap: (workoutId: string) => Promise<void>;
 }
+
+const PROGRAM_IDEAS = [
+  '4 weeks, 3 days a week, get my bench up',
+  '8-week beginner full body',
+  '4-day upper/lower for size',
+];
 
 const EFFORTS: { value: Effort; label: string }[] = [
   { value: 'easy', label: 'Easy' },
@@ -55,12 +67,120 @@ export function TrainScreen(props: Props) {
   return props.draft ? <ActiveWorkout {...props} draft={props.draft} /> : <StartWorkout {...props} />;
 }
 
-function newDraft(title: string, exercises: LoggedExercise[], summary?: string): Draft {
+function newDraft(title: string, exercises: LoggedExercise[], summary?: string, programSession?: string): Draft {
   const now = new Date();
-  return { workout: { id: now.getTime().toString(36), date: now.toISOString(), title, exercises }, summary };
+  return {
+    workout: { id: now.getTime().toString(36), date: now.toISOString(), title, exercises },
+    summary,
+    ...(programSession ? { programSession } : {}),
+  };
 }
 
-function StartWorkout({ profile, workouts, apiKey, onDraft, onDelete, onOpenProfile }: Props) {
+function ProgramCard({ program, profile, workouts, onDraft, onProgram }: {
+  program: Program;
+  profile: Profile;
+  workouts: Workout[];
+  onDraft: (draft: Draft) => void;
+  onProgram: (program: Program | null) => void;
+}) {
+  const next = nextSession(program);
+  const finished = program.sessions.filter((s) => program.done[s.key]).length;
+  return (
+    <Card>
+      <Body muted>Your program</Body>
+      <Heading>{program.name}</Heading>
+      {program.summary ? <Body muted>{program.summary}</Body> : null}
+      <View style={styles.track}>
+        <View style={[styles.fill, { width: `${(finished / program.sessions.length) * 100}%` }]} />
+      </View>
+      <Body muted>
+        {finished} of {program.sessions.length} sessions done · {program.weeks} {program.weeks === 1 ? 'week' : 'weeks'},{' '}
+        {program.daysPerWeek} days a week
+      </Body>
+      {next ? (
+        <>
+          <View style={styles.nextSession}>
+            <Body muted>
+              Next: week {next.week}, day {next.day}
+            </Body>
+            <Heading>{next.title}</Heading>
+            {next.exercises.map((e, i) => (
+              <Body key={i}>
+                {getExercise(e.exerciseId).name}: {e.sets} × {e.reps}
+                {e.percent ? ` at ${e.percent}%` : ''}
+              </Body>
+            ))}
+          </View>
+          <Button
+            label={`Start ${next.title}`}
+            onPress={() =>
+              onDraft(
+                newDraft(next.title, sessionExercises(next, workouts, profile.unit), `${program.name}: week ${next.week}, day ${next.day}.`, next.key),
+              )
+            }
+          />
+          <View style={styles.wrap}>
+            <Chip label="Skip this session" onPress={() => onProgram({ ...program, done: { ...program.done, [next.key]: 'skipped' } })} />
+          </View>
+        </>
+      ) : (
+        <Body>Program complete. Nice work. End it to build your next one.</Body>
+      )}
+      <ConfirmButton label="End program" confirmLabel="Tap again to end it (workouts stay)" onConfirm={() => onProgram(null)} />
+    </Card>
+  );
+}
+
+function BuildProgram({ profile, workouts, apiKey, onProgram }: {
+  profile: Profile;
+  workouts: Workout[];
+  apiKey: string;
+  onProgram: (program: Program) => void;
+}) {
+  const [request, setRequest] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <Card>
+      <Heading>Build a program with AI</Heading>
+      <Body muted>A plan for several weeks. Weights are set from your history each time you start a session.</Body>
+      <Field
+        accessibilityLabel="Describe the program you want"
+        placeholder="Weeks, days a week, and your goal"
+        multiline
+        maxLength={500}
+        value={request}
+        onChangeText={setRequest}
+        style={{ minHeight: 72, paddingTop: 12, textAlignVertical: 'top' }}
+      />
+      <View style={styles.wrap}>
+        {PROGRAM_IDEAS.map((idea) => (
+          <Chip key={idea} label={idea} onPress={() => setRequest(idea)} />
+        ))}
+      </View>
+      {error && <ErrorText>{error}</ErrorText>}
+      <Button
+        label={busy ? 'Building your program' : 'Build program'}
+        busy={busy}
+        disabled={!request.trim()}
+        onPress={async () => {
+          setBusy(true);
+          setError(null);
+          try {
+            onProgram(await generateProgram(request, profile, workouts, apiKey, Platform.OS === 'web'));
+          } catch (e) {
+            setError(e instanceof Error ? e.message : 'Something went wrong. Try again.');
+          } finally {
+            setBusy(false);
+          }
+        }}
+      />
+      {busy && <Body muted>This takes up to a minute.</Body>}
+    </Card>
+  );
+}
+
+function StartWorkout({ profile, workouts, apiKey, onDraft, onDelete, onOpenProfile, program, onProgram, onRecap }: Props) {
   const [request, setRequest] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -81,6 +201,7 @@ function StartWorkout({ profile, workouts, apiKey, onDraft, onDelete, onOpenProf
   return (
     <>
       <Title>Train</Title>
+      {program && <ProgramCard program={program} profile={profile} workouts={workouts} onDraft={onDraft} onProgram={onProgram} />}
       <Card>
         <Heading>Build a workout with AI</Heading>
         {apiKey ? (
@@ -110,6 +231,7 @@ function StartWorkout({ profile, workouts, apiKey, onDraft, onDelete, onOpenProf
         )}
       </Card>
       <Button kind="secondary" label="Start an empty workout" disabled={busy} onPress={() => onDraft(newDraft('Workout', []))} />
+      {!program && apiKey && <BuildProgram profile={profile} workouts={workouts} apiKey={apiKey} onProgram={onProgram} />}
 
       {workouts.length > 0 && <Heading>History</Heading>}
       {[...workouts]
@@ -121,6 +243,7 @@ function StartWorkout({ profile, workouts, apiKey, onDraft, onDelete, onOpenProf
             profile={profile}
             onDelete={() => onDelete(w.id)}
             onRepeat={() => onDraft(repeatWorkout(w, workouts, profile))}
+            onRecap={apiKey ? () => onRecap(w.id) : null}
           />
         ))}
     </>
@@ -148,11 +271,62 @@ function describeSets(exercise: LoggedExercise, profile: Profile): string {
     .join(', ');
 }
 
-function HistoryCard({ workout, profile, onDelete, onRepeat }: {
+/** The coach's recap, or a button to ask for one when there is an API key. */
+export function RecapView({ recap, onRequest, auto = false }: {
+  recap?: WorkoutRecap;
+  onRequest: (() => Promise<void>) | null;
+  /** Ask straight away instead of waiting for a tap. */
+  auto?: boolean;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const request = async () => {
+    if (!onRequest) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onRequest();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Something went wrong. Try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  useEffect(() => {
+    if (auto && !recap) request();
+  }, []);
+  if (recap) {
+    return (
+      <View style={styles.recap}>
+        <Body muted>Coach's recap</Body>
+        <Heading>{recap.headline}</Heading>
+        {recap.points.map((p, i) => (
+          <Body key={i}>• {p}</Body>
+        ))}
+        {recap.nextTime ? <Body muted>Next time: {recap.nextTime}</Body> : null}
+      </View>
+    );
+  }
+  if (!onRequest) return null;
+  return (
+    <>
+      <Button
+        kind="secondary"
+        label={busy ? 'Writing your recap' : error ? 'Try the recap again' : "Get the coach's recap"}
+        busy={busy}
+        onPress={request}
+      />
+      {error && <ErrorText>{error}</ErrorText>}
+    </>
+  );
+}
+
+function HistoryCard({ workout, profile, onDelete, onRepeat, onRecap }: {
   workout: Workout;
   profile: Profile;
   onDelete: () => void;
   onRepeat: () => void;
+  onRecap: (() => Promise<void>) | null;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -174,6 +348,7 @@ function HistoryCard({ workout, profile, onDelete, onRepeat }: {
               <Body muted>{describeSets(e, profile)}</Body>
             </View>
           ))}
+          <RecapView recap={workout.recap} onRequest={onRecap} />
           <Button kind="secondary" label="Repeat this workout" onPress={onRepeat} />
           <ConfirmButton label="Delete workout" confirmLabel="Tap again to delete" onConfirm={onDelete} />
         </>
@@ -416,6 +591,10 @@ const styles = StyleSheet.create({
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   plates: { backgroundColor: colors.raised, borderRadius: 10, padding: 12, gap: 4 },
   effort: { gap: 8, borderTopWidth: 1, borderTopColor: colors.line, paddingTop: 12 },
+  track: { height: 8, borderRadius: 4, backgroundColor: colors.raised, overflow: 'hidden' },
+  fill: { height: '100%', borderRadius: 4, backgroundColor: colors.accent },
+  nextSession: { backgroundColor: colors.raised, borderRadius: 12, padding: 12, gap: 4 },
+  recap: { backgroundColor: colors.raised, borderRadius: 12, padding: 12, gap: 6, alignSelf: 'stretch' },
   between: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44 },
   pickRow: {
     minHeight: 48,

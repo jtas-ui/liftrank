@@ -3,6 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import { readCustomExercises } from './backup';
 import type { Exercise } from './exercises';
+import { type Program, readProgram } from './program';
 import type { BodyweightEntry, Profile, Workout } from './types';
 
 const KEYS = {
@@ -11,6 +12,7 @@ const KEYS = {
   draft: 'liftrank.draft',
   bodyweights: 'liftrank.bodyweights',
   customExercises: 'liftrank.customExercises',
+  program: 'liftrank.program',
 } as const;
 
 const API_KEY_NAME = 'liftrank.anthropic-api-key';
@@ -18,6 +20,8 @@ const API_KEY_NAME = 'liftrank.anthropic-api-key';
 export interface Draft {
   workout: Workout;
   summary?: string;
+  /** Set when the workout is a session of the current program. */
+  programSession?: string;
 }
 
 async function read<T>(key: string): Promise<T | null> {
@@ -38,12 +42,13 @@ async function write(key: string, value: unknown): Promise<void> {
 }
 
 export async function loadAll() {
-  const [profile, workouts, draft, bodyweights, customExercises] = await Promise.all([
+  const [profile, workouts, draft, bodyweights, customExercises, program] = await Promise.all([
     read<Profile>(KEYS.profile),
     read<Workout[]>(KEYS.workouts),
     read<Draft>(KEYS.draft),
     read<BodyweightEntry[]>(KEYS.bodyweights),
     read<unknown>(KEYS.customExercises),
+    read<unknown>(KEYS.program),
   ]);
   return {
     profile,
@@ -51,8 +56,11 @@ export async function loadAll() {
     draft,
     bodyweights: bodyweights ?? [],
     customExercises: readCustomExercises(customExercises),
+    program: readProgram(program),
   };
 }
+
+export const saveProgram = (program: Program | null) => write(KEYS.program, program);
 
 export const saveCustomExercises = (list: Exercise[]) =>
   write(KEYS.customExercises, list.map(({ id, name, group, equipment }) => ({ id, name, group, equipment })));

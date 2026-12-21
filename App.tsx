@@ -8,7 +8,9 @@ import { logWeight } from './src/bodyweight';
 import { Confetti } from './src/Confetti';
 import { isDemoWorkout, makeDemoWorkouts } from './src/demo';
 import { type Exercise, getExercise, setCustomExercises } from './src/exercises';
-import { computeProgress, gainsFrom, type Gains, type PersonalRecord } from './src/gamify';
+import { generateRecap } from './src/coach';
+import { computeProgress, gainsFrom, type Gains, type PersonalRecord, recordsByWorkout } from './src/gamify';
+import type { Program } from './src/program';
 import { celebrate, tap } from './src/haptics';
 import { computeStanding, type Standing } from './src/ranks';
 import { RankBadge } from './src/RankBadge';
@@ -18,9 +20,9 @@ import { RestTimerBar, type RestState } from './src/RestTimer';
 import { ProfileScreen } from './src/screens/ProfileScreen';
 import { ProgressScreen } from './src/screens/ProgressScreen';
 import { RankScreen } from './src/screens/RankScreen';
-import { TrainScreen } from './src/screens/TrainScreen';
+import { RecapView, TrainScreen } from './src/screens/TrainScreen';
 import * as storage from './src/storage';
-import type { BodyweightEntry, Profile, Unit, Workout } from './src/types';
+import type { BodyweightEntry, Profile, Unit, Workout, WorkoutRecap } from './src/types';
 import { Body, Button, colors } from './src/ui';
 import { formatNumber, formatWeight, toUnit } from './src/units';
 
@@ -28,6 +30,7 @@ const TABS = ['Rank', 'Train', 'Progress', 'Profile'] as const;
 type Tab = (typeof TABS)[number];
 
 interface Result {
+  workoutId: string;
   before: Standing;
   after: Standing;
   gains: Gains;
@@ -46,6 +49,7 @@ export default function App() {
   const [bodyweights, setBodyweights] = useState<BodyweightEntry[]>([]);
   const [rest, setRest] = useState<RestState | null>(null);
   const [customList, setCustomList] = useState<Exercise[]>([]);
+  const [program, setProgram] = useState<Program | null>(null);
 
   useEffect(() => {
     (async () => {
@@ -56,6 +60,7 @@ export default function App() {
       setBodyweights(data.bodyweights);
       setCustomExercises(data.customExercises);
       setCustomList(data.customExercises);
+      setProgram(data.program);
       // A keychain problem should only switch off AI workouts, never block the app.
       setApiKey(await storage.loadApiKey().catch(() => null));
       setLoaded(true);
@@ -79,6 +84,37 @@ export default function App() {
   const changeWorkouts = (next: Workout[]) => {
     setWorkouts(next);
     persist(storage.saveWorkouts(next));
+  };
+
+  const changeProgram = (next: Program | null) => {
+    setProgram(next);
+    persist(storage.saveProgram(next));
+  };
+
+  /** Asks the AI coach to review a saved workout, and keeps the recap with it. */
+  const requestRecap = async (workoutId: string) => {
+    if (!profile || !apiKey) return;
+    const index = workouts.findIndex((w) => w.id === workoutId);
+    if (index < 0) return;
+    const workout = workouts[index];
+    const when = new Date(workout.date).getTime();
+    const upTo = workouts.filter((w) => w.date <= workout.date);
+    const recap = await generateRecap(
+      workout,
+      profile,
+      upTo,
+      computeStanding(profile, upTo.filter((w) => w.id !== workoutId), when),
+      computeStanding(profile, upTo, when),
+      recordsByWorkout(workouts).get(workoutId) ?? [],
+      apiKey,
+      Platform.OS === 'web',
+    );
+    // Read the latest list: other changes may have landed while the AI was writing.
+    setWorkouts((current) => {
+      const next = current.map((w) => (w.id === workoutId ? { ...w, recap } : w));
+      persist(storage.saveWorkouts(next));
+      return next;
+    });
   };
 
   const changeCustomExercises = (next: Exercise[]) => {
@@ -120,7 +156,7 @@ export default function App() {
 
   const exportBackup = async () => {
     if (!profile) return;
-    await shareBackupFile(makeBackup({ profile, workouts, bodyweights, customExercises: customList }));
+    await shareBackupFile(makeBackup({ profile, workouts, bodyweights, customExercises: customList, program }));
   };
   const restoreBackup = async (): Promise<string | null> => {
     const text = await pickBackupFile();
@@ -132,9 +168,11 @@ export default function App() {
     setProfile(data.profile);
     setWorkouts(data.workouts);
     setBodyweights(data.bodyweights);
+    setProgram(data.program);
     setDraft(null);
     await Promise.all([
       storage.saveCustomExercises(data.customExercises),
+      storage.saveProgram(data.program),
       storage.saveProfile(data.profile),
       storage.saveWorkouts(data.workouts),
       storage.saveBodyweights(data.bodyweights),
@@ -161,7 +199,12 @@ export default function App() {
     stopRest();
     // Save the workout first, so a crash in between can never lose it.
     persist(storage.saveWorkouts(next).then(() => storage.saveDraft(null)));
+    const session = draft.programSession;
+    if (program && session && program.sessions.some((s) => s.key === session)) {
+      changeProgram({ ...program, done: { ...program.done, [session]: finished.id } });
+    }
     setResult({
+      workoutId: finished.id,
       before: standing,
       after: computeStanding(profile, next),
       gains: gainsFrom(progress, computeProgress(profile, next), finished.id),
@@ -225,6 +268,9 @@ export default function App() {
               onDelete={(id) => changeWorkouts(workouts.filter((w) => w.id !== id))}
               onOpenProfile={() => setTab('Profile')}
               onCreateExercise={(exercise) => changeCustomExercises([...customList, exercise])}
+              program={program}
+              onProgram={changeProgram}
+              onRecap={requestRecap}
               onSetDone={(exerciseId) => {
                 tap();
                 startRest(restSecondsFor(exerciseId));
@@ -266,6 +312,8 @@ export default function App() {
       {result && (
         <ResultModal
           result={result}
+          recap={workouts.find((w) => w.id === result.workoutId)?.recap}
+          onRecap={apiKey ? () => requestRecap(result.workoutId) : null}
           onClose={() => {
             setResult(null);
             setTab('Rank');
@@ -285,7 +333,12 @@ function recordText(record: PersonalRecord, unit: Unit): string {
   return `${name}: est. max ${formatWeight(record.value, unit)} (was ${formatNumber(toUnit(record.previous, unit))})`;
 }
 
-function ResultModal({ result, onClose }: { result: Result; onClose: () => void }) {
+function ResultModal({ result, recap, onRecap, onClose }: {
+  result: Result;
+  recap?: WorkoutRecap;
+  onRecap: (() => Promise<void>) | null;
+  onClose: () => void;
+}) {
   const before = result.before.overall?.rank ?? null;
   const after = result.after.overall?.rank ?? null;
   const gained = after && before ? after.rp - before.rp : 0;
@@ -343,7 +396,8 @@ function ResultModal({ result, onClose }: { result: Result; onClose: () => void 
               ))}
             </Section>
           )}
-          <View style={{ alignSelf: 'stretch' }}>
+          <View style={{ alignSelf: 'stretch', gap: 8 }}>
+            <RecapView recap={recap} onRequest={onRecap} auto />
             <Button label="Continue" onPress={onClose} />
           </View>
         </ScrollView>

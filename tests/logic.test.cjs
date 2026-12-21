@@ -13,6 +13,8 @@ const bodyweight = require('../.test-build/bodyweight.js');
 const gamify = require('../.test-build/gamify.js');
 const warmup = require('../.test-build/warmup.js');
 const exercises = require('../.test-build/exercises.js');
+const program = require('../.test-build/program.js');
+const recap = require('../.test-build/recap.js');
 
 /** Marks the last exercise of a test workout with how it felt. */
 const felt = (w, effort) => ({ ...w, exercises: w.exercises.map((e) => ({ ...e, effort })) });
@@ -170,9 +172,10 @@ test('backup: a round trip keeps everything; the API key is never in it', () => 
     workouts: demo.makeDemoWorkouts(profile),
     bodyweights: [{ date: new Date().toISOString(), weightKg: 80 }],
     customExercises: [],
+    program: null,
   };
   const text = backup.makeBackup(data);
-  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['app', 'bodyweights', 'customExercises', 'exportedAt', 'profile', 'version', 'workouts']);
+  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['app', 'bodyweights', 'customExercises', 'exportedAt', 'profile', 'program', 'version', 'workouts']);
   const restored = backup.readBackup(text);
   assert.deepEqual(restored.profile, data.profile);
   assert.deepEqual(restored.workouts, data.workouts);
@@ -338,7 +341,7 @@ test('custom exercises: validated, usable everywhere, kept in backups', () => {
     assert.ok(exercises.allExercises().some((e) => e.id === hack.id));
     const log = [workout(hack.id, daysAgo(3), [200, 10, 10])];
     assert.equal(inLb(progression.suggestNext(log, hack.id, 'lb').weightKg), 205);
-    const text = backup.makeBackup({ profile, workouts: log, bodyweights: [], customExercises: [hack] });
+    const text = backup.makeBackup({ profile, workouts: log, bodyweights: [], customExercises: [hack], program: null });
     const restored = backup.readBackup(text);
     assert.equal(restored.workouts.length, 1);
     assert.deepEqual(restored.customExercises.map((e) => e.name), ['Hack Squat']);
@@ -366,6 +369,71 @@ test('muscle balance: working sets per group this week and the 4 weeks before', 
   assert.deepEqual(of('Chest'), { group: 'Chest', thisWeek: 3, average: 0 });
   assert.deepEqual(of('Legs'), { group: 'Legs', thisWeek: 1, average: 0.5 });
   assert.equal(balance.length, 6);
+});
+
+test('programs: the AI answer is cleaned, ordered and checked', () => {
+  const ex = (id, percent = 0, sets = 3, reps = 5) => ({ exercise_id: id, sets, reps, percent_1rm: percent, note: 'n' });
+  const p = program.applyProgram({
+    name: 'Bench block', summary: 's', weeks: 2, days_per_week: 2,
+    sessions: [
+      { week: 2, day: 1, title: 'Heavy', exercises: [ex('bench', 85)] },
+      { week: 1, day: 2, title: 'Volume', exercises: [ex('bench', 72, 9, 40), ex('moon-press')] },
+      { week: 1, day: 1, title: 'Heavy', exercises: [ex('bench', 80)] },
+      { week: 1, day: 1, title: 'Duplicate', exercises: [ex('squat', 80)] },
+      { week: 3, day: 1, title: 'Out of range', exercises: [ex('bench', 90)] },
+      { week: 2, day: 2, title: 'Empty', exercises: [ex('moon-press')] },
+    ],
+  }, new Date(2026, 0, 1));
+  assert.deepEqual(p.sessions.map((s) => s.key), ['w1d1', 'w1d2', 'w2d1']);
+  assert.equal(p.sessions[0].title, 'Heavy');
+  assert.deepEqual(p.sessions[1].exercises, [{ exerciseId: 'bench', sets: 6, reps: 30, percent: 72, note: 'n' }]);
+  assert.throws(() => program.applyProgram({ weeks: 1, days_per_week: 1, sessions: [] }), /empty program/);
+  assert.equal(program.nextSession(p).key, 'w1d1');
+  assert.equal(program.nextSession({ ...p, done: { w1d1: 'x', w1d2: 'skipped' } }).key, 'w2d1');
+  assert.equal(program.nextSession({ ...p, done: { w1d1: 'x', w1d2: 'x', w2d1: 'x' } }), null);
+  assert.deepEqual(program.readProgram(JSON.parse(JSON.stringify(p))), p);
+  assert.equal(program.readProgram({ id: 'x', sessions: [] }), null);
+});
+
+test('programs: weights come from the lifter history at the moment a session starts', () => {
+  const log = [workout('bench', daysAgo(3), [200, 5, 5], [200, 5, 5])]; // e1RM ~233 lb
+  const session = {
+    key: 'w1d1', week: 1, day: 1, title: 't',
+    exercises: [
+      { exerciseId: 'bench', sets: 3, reps: 5, percent: 85, note: '' },
+      { exerciseId: 'bench', sets: 3, reps: 3, percent: 100, note: '' },
+      { exerciseId: 'squat', sets: 3, reps: 5, percent: 80, note: '' },
+      { exerciseId: 'pull-up', sets: 3, reps: 8, percent: 0, note: '' },
+    ],
+  };
+  const [pct, capped, fresh, pull] = program.sessionExercises(session, log, 'lb');
+  assert.equal(inLb(pct.sets[0].weightKg), 200); // 85% of 233
+  assert.match(pct.note, /85% of your estimated max/);
+  assert.ok(inLb(capped.sets[0].weightKg) <= 225, `capped at ${inLb(capped.sets[0].weightKg)}`); // 100% is capped by history
+  assert.equal(fresh.sets[0].weightKg, 0);
+  assert.equal(fresh.sets[0].targetReps, undefined);
+  assert.equal(pull.sets[0].targetReps, 8);
+  assert.equal(pct.sets.length, 3);
+});
+
+test('recap: prompt has the session, the previous one and the records; answers are cleaned', () => {
+  const before = workout('bench', daysAgo(5), [185, 5, 5]);
+  const today = felt(workout('bench', daysAgo(0), [195, 5, 5]), 'hard');
+  const all = [before, today];
+  const standing = ranks.computeStanding(profile, all);
+  const records = gamify.recordsByWorkout(all).get(today.id);
+  const data = JSON.parse(recap.buildRecapPrompt(today, profile, all, standing, standing, records));
+  assert.equal(data.exercises[0].felt, 'hard');
+  assert.equal(data.exercises[0].previous_session.sets[0].weight, 185);
+  assert.equal(data.exercises[0].working_sets[0].weight, 195);
+  assert.equal(data.personal_records[0].kind, 'heaviest weight');
+  assert.equal(data.personal_records[0].before, 185);
+
+  const clean = recap.applyRecap({ headline: '  Strong day ', points: ['a', '', 'b', 'c', 'd', 'e'], next_time: 'n' });
+  assert.deepEqual(clean, { headline: 'Strong day', points: ['a', 'b', 'c', 'd'], nextTime: 'n' });
+  assert.throws(() => recap.applyRecap({ headline: '', points: [], next_time: '' }), /empty recap/);
+  assert.deepEqual(recap.readRecap(clean), clean);
+  assert.equal(recap.readRecap({ headline: 'x' }), null);
 });
 
 test('the AI prompt contains history and is valid JSON plus the request', () => {

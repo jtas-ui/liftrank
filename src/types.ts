@@ -37,10 +37,18 @@ export interface BodyweightEntry {
   weightKg: number;
 }
 
+/** The AI coach's short review of a finished workout. */
+export interface WorkoutRecap {
+  headline: string;
+  points: string[];
+  nextTime: string;
+}
+
 export interface Workout {
   id: string;
   /** ISO timestamp. */
   date: string;
   title: string;
   exercises: LoggedExercise[];
+  recap?: WorkoutRecap;
 }

@@ -1,4 +1,6 @@
 import { type Exercise, isBuiltInExercise, readCustomExercise } from './exercises';
+import { type Program, readProgram } from './program';
+import { readRecap } from './recap';
 import type { BodyweightEntry, Effort, LoggedExercise, Profile, SetEntry, Workout } from './types';
 
 const APP = 'LiftRank';
@@ -10,6 +12,7 @@ export interface BackupData {
   workouts: Workout[];
   bodyweights: BodyweightEntry[];
   customExercises: Exercise[];
+  program: Program | null;
 }
 
 /** The API key is deliberately left out: a backup file can end up anywhere. */
@@ -55,9 +58,15 @@ function readWorkout(raw: any, known: (id: string) => boolean): Workout | null {
   const exercises = raw.exercises
     .map((e: any) => readExercise(e, known))
     .filter((e: LoggedExercise | null): e is LoggedExercise => e !== null);
-  return exercises.length
-    ? { id: raw.id, date: raw.date, title: typeof raw.title === 'string' ? raw.title : 'Workout', exercises }
-    : null;
+  if (!exercises.length) return null;
+  const recap = readRecap(raw.recap);
+  return {
+    id: raw.id,
+    date: raw.date,
+    title: typeof raw.title === 'string' ? raw.title : 'Workout',
+    exercises,
+    ...(recap ? { recap } : {}),
+  };
 }
 
 function readProfile(raw: any): Profile | null {
@@ -100,5 +109,6 @@ export function readBackup(text: string): RestoreResult {
   const bodyweights: BodyweightEntry[] = (Array.isArray(raw.bodyweights) ? raw.bodyweights : [])
     .filter((e: any) => e && isDate(e.date) && isNumber(e.weightKg))
     .map((e: any) => ({ date: e.date, weightKg: e.weightKg }));
-  return { profile, workouts, bodyweights, customExercises, skipped: rawWorkouts.length - workouts.length };
+  const program = readProgram(raw.program);
+  return { profile, workouts, bodyweights, customExercises, program, skipped: rawWorkouts.length - workouts.length };
 }

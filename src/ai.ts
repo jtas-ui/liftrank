@@ -102,13 +102,8 @@ export function buildPrompt(request: string, profile: Profile, workouts: Workout
   const data = {
     today: now.toISOString().slice(0, 10),
     unit,
-    person: {
-      sex: profile.sex,
-      age: profile.age,
-      height_cm: Math.round(profile.heightCm),
-      bodyweight: Number(formatNumber(toUnit(profile.weightKg, unit))),
-    },
-    allowed_exercises: allExercises().map((e) => `${e.id}: ${e.name} (${e.group}, ${e.equipment})`),
+    person: personFor(profile),
+    allowed_exercises: allowedExercises(),
     history,
   };
   return `${JSON.stringify(data)}\n\nMy request: ${request.trim()}`;
@@ -154,6 +149,27 @@ export async function generateWorkout(
   apiKey: string,
   isWeb: boolean,
 ): Promise<PlannedWorkout> {
+  const plan = await askClaude<AiPlan>({
+    system: SYSTEM_PROMPT,
+    prompt: buildPrompt(request, profile, workouts),
+    schema: schema(),
+    apiKey,
+    isWeb,
+  });
+  return applyPlan(plan, profile, workouts);
+}
+
+/**
+ * One request to Claude with a JSON answer in the given shape. Throws an Error with a message fit
+ * to show the user.
+ */
+export async function askClaude<T>({ system, prompt, schema, apiKey, isWeb }: {
+  system: string;
+  prompt: string;
+  schema: object;
+  apiKey: string;
+  isWeb: boolean;
+}): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   let status: number;
@@ -173,9 +189,9 @@ export async function generateWorkout(
       body: JSON.stringify({
         model: MODEL,
         max_tokens: 16000,
-        output_config: { effort: 'medium', format: { type: 'json_schema', schema: schema() } },
-        system: SYSTEM_PROMPT,
-        messages: [{ role: 'user', content: buildPrompt(request, profile, workouts) }],
+        output_config: { effort: 'medium', format: { type: 'json_schema', schema } },
+        system,
+        messages: [{ role: 'user', content: prompt }],
       }),
     });
     status = response.status;
@@ -194,11 +210,21 @@ export async function generateWorkout(
   if (body?.stop_reason !== 'end_turn') throw new Error('The AI answer was cut off. Try a simpler request.');
 
   const text = body.content?.find((block: { type: string }) => block.type === 'text')?.text;
-  let plan: AiPlan;
   try {
-    plan = JSON.parse(text);
+    return JSON.parse(text) as T;
   } catch {
     throw new Error('The AI sent back something unreadable. Try again.');
   }
-  return applyPlan(plan, profile, workouts);
 }
+
+/** The lifter, in the shape every prompt uses. */
+export function personFor(profile: Profile) {
+  return {
+    sex: profile.sex,
+    age: profile.age,
+    height_cm: Math.round(profile.heightCm),
+    bodyweight: Number(formatNumber(toUnit(profile.weightKg, profile.unit))),
+  };
+}
+
+export const allowedExercises = () => allExercises().map((e) => `${e.id}: ${e.name} (${e.group}, ${e.equipment})`);
