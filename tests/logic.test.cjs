@@ -29,6 +29,14 @@ test('emblems: every tier draws, numerals for Copper to Gold, a star from Platin
   assert.equal(blocks('III'), 3);
   assert.equal(blocks('IV'), 1);
   assert.equal(blocks('V'), 0);
+  // Platinum to Diamond: numerals for V to II, a star for I; Champion is always the star.
+  const hasStar = (t, d) => emblem.emblemShapes(t, d).some((s) => s.kind === 'poly' && s.points.split(' ').length === 10 && s.fill !== 'none');
+  const numeralBlocks = (t, d) => emblem.emblemShapes(t, d).filter((s) => s.kind === 'rect' && s.fill === '#FFFFFF').length;
+  assert.equal(hasStar(4, 'II'), false);
+  assert.equal(numeralBlocks(4, 'II'), 2);
+  assert.equal(numeralBlocks(6, 'III'), 3);
+  assert.equal(hasStar(5, 'I'), true);
+  assert.equal(hasStar(7, ''), true);
   assert.ok(emblem.emblemShapes(null).some((s) => s.kind === 'text' && s.text === '?'));
   assert.equal(emblem.EMBLEM_COLORS.length, ranks.TIERS.length);
 });

@@ -200,8 +200,11 @@ function lowTier(tierIndex: number | null, division: string): Shape[] {
   return shapes;
 }
 
-/** Platinum and up: side brackets, ribbon tails, a star and three chevrons. */
-function highTier(tierIndex: number): Shape[] {
+/**
+ * Platinum and up: side brackets, ribbon tails and three chevrons. Divisions V to II
+ * show their numeral; division I and Champion (which has no divisions) show a star.
+ */
+function highTier(tierIndex: number, division: string): Shape[] {
   const p = EMBLEM_COLORS[tierIndex];
   const banner: Banner = { l: 21, r: 79, top: 24, side: 79, tip: 93 };
   const inner: Banner = { l: 36, r: 64, top: 22, side: 71, tip: 80 };
@@ -217,7 +220,9 @@ function highTier(tierIndex: number): Shape[] {
     { kind: 'rect', x: 15, y: 20, w: 70, h: 5, r: 2.5, fill: '#17181B', stroke: METAL, sw: 2 },
     { kind: 'rect', x: 33, y: 18, w: 34, h: 8, r: 2, fill: 'none', stroke: METAL, sw: 2 },
     { kind: 'poly', points: bannerPoints(inner), fill: INK },
-    { kind: 'poly', points: star(50, 41, 10.5, 4.4), fill: tierIndex === 7 ? '#F7BBD6' : WHITE },
+    ...(division && division !== 'I'
+      ? numeral(division, 31, 19, WHITE)
+      : [{ kind: 'poly', points: star(50, 41, 10.5, 4.4), fill: tierIndex === 7 ? '#F7BBD6' : WHITE } as Shape]),
     ...[56, 61.5, 67].map((y) => line(`M41 ${y} L50 ${y + 5.5} L59 ${y}`, WHITE, 2.6)),
   ];
 }
@@ -225,7 +230,7 @@ function highTier(tierIndex: number): Shape[] {
 /** The shapes for a rank's emblem. Null draws a grey Unranked banner with a question mark. */
 export function emblemShapes(tierIndex: number | null, division = ''): Shape[] {
   if (tierIndex === null || tierIndex < 4) return lowTier(tierIndex, division);
-  return highTier(Math.min(tierIndex, EMBLEM_COLORS.length - 1));
+  return highTier(Math.min(tierIndex, EMBLEM_COLORS.length - 1), division);
 }
 
 /** The emblem as a standalone SVG string, for previews. */
