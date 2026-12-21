@@ -1,22 +1,29 @@
-import Svg, { Path, Polygon, Text as SvgText } from 'react-native-svg';
+import Svg, { Path, Polygon, Rect, Text as SvgText } from 'react-native-svg';
+import { emblemShapes } from './emblem';
 import type { Rank } from './ranks';
-import { colors } from './ui';
 
-/** A shield in the tier colour that gains a chevron every two tiers. */
+/** The rank emblem, drawn in the style of Rainbow Six Siege ranks. */
 export function RankBadge({ rank, size }: { rank: Rank | null; size: number }) {
-  const color = rank?.tier.color ?? colors.line;
-  const chevrons = rank ? 1 + Math.floor(rank.tierIndex / 2) : 0;
-  const center = rank ? rank.division || '★' : '?';
+  const shapes = emblemShapes(rank ? rank.tierIndex : null, rank?.division ?? '');
   return (
     <Svg width={size} height={size} viewBox="0 0 100 100" accessibilityLabel={rank?.label ?? 'Unranked'}>
-      <Polygon points="50,3 91,20 85,66 50,97 15,66 9,20" fill={color} />
-      <Polygon points="50,11 83,25 78,62 50,87 22,62 17,25" fill={colors.bg} />
-      {Array.from({ length: chevrons }, (_, i) => (
-        <Path key={i} d={`M34 ${58 + i * 6} L50 ${66 + i * 6} L66 ${58 + i * 6}`} stroke={color} strokeWidth={3.5} fill="none" />
-      ))}
-      <SvgText x={50} y={50} fill={colors.text} fontSize={26} fontWeight="800" textAnchor="middle">
-        {center}
-      </SvgText>
+      {shapes.map((s, i) => {
+        const stroke = 'stroke' in s && s.stroke ? { stroke: s.stroke, strokeWidth: s.sw, strokeLinejoin: 'miter' as const } : {};
+        switch (s.kind) {
+          case 'poly':
+            return <Polygon key={i} points={s.points} fill={s.fill ?? 'none'} opacity={s.opacity} {...stroke} />;
+          case 'path':
+            return <Path key={i} d={s.d} fill={s.fill ?? 'none'} opacity={s.opacity} {...stroke} />;
+          case 'rect':
+            return <Rect key={i} x={s.x} y={s.y} width={s.w} height={s.h} rx={s.r} fill={s.fill ?? 'none'} {...stroke} />;
+          case 'text':
+            return (
+              <SvgText key={i} x={s.x} y={s.y} fill={s.fill} fontSize={s.size} fontWeight="900" fontFamily="Arial" textAnchor="middle">
+                {s.text}
+              </SvgText>
+            );
+        }
+      })}
     </Svg>
   );
 }

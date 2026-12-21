@@ -30,7 +30,7 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
-    "test": "tsc src/ai.ts src/backup.ts src/bodyweight.ts src/coachChat.ts src/demo.ts src/gamify.ts src/plates.ts src/program.ts src/progression.ts src/ranks.ts src/recap.ts src/rest.ts src/settings.ts src/units.ts src/warmup.ts --outDir .test-build --module commonjs --moduleResolution bundler --target es2022 --lib es2022,dom --strict --skipLibCheck --ignoreConfig && node --test tests/"
+    "test": "tsc src/ai.ts src/backup.ts src/bodyweight.ts src/coachChat.ts src/demo.ts src/emblem.ts src/gamify.ts src/plates.ts src/program.ts src/progression.ts src/ranks.ts src/recap.ts src/rest.ts src/settings.ts src/units.ts src/warmup.ts --outDir .test-build --module commonjs --moduleResolution bundler --target es2022 --lib es2022,dom --strict --skipLibCheck --ignoreConfig && node --test tests/"
   },
   "private": true
 }

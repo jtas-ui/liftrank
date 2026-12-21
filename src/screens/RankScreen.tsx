@@ -74,7 +74,7 @@ export function RankScreen({ standing, progress, unit, onTrain }: {
             </View>
             {lifts[id].oneRepMaxKg > 0 && (
               <View style={{ alignItems: 'flex-end' }}>
-                <Text style={styles.max}>{formatWeight(lifts[id].oneRepMaxKg, unit)}</Text>
+                <Text style={styles.max}>{Math.round(toUnit(lifts[id].oneRepMaxKg, unit))} {unit}</Text>
                 <Body muted>est. 1-rep max</Body>
               </View>
             )}

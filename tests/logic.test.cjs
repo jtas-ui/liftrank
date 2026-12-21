@@ -17,6 +17,21 @@ const program = require('../.test-build/program.js');
 const recap = require('../.test-build/recap.js');
 const settings = require('../.test-build/settings.js');
 const coachChat = require('../.test-build/coachChat.js');
+const emblem = require('../.test-build/emblem.js');
+
+test('emblems: every tier draws, numerals for Copper to Gold, a star from Platinum', () => {
+  for (let t = 0; t < ranks.TIERS.length; t++) {
+    const svg = emblem.emblemSvg(t, t < 7 ? 'III' : '');
+    assert.ok(svg.startsWith('<svg') && !svg.includes('NaN') && !svg.includes('undefined'), `tier ${t}`);
+  }
+  // III is three blocks; V and IV draw a V.
+  const blocks = (division) => emblem.emblemShapes(0, division).filter((s) => s.kind === 'rect' && s.fill === '#FFFFFF').length;
+  assert.equal(blocks('III'), 3);
+  assert.equal(blocks('IV'), 1);
+  assert.equal(blocks('V'), 0);
+  assert.ok(emblem.emblemShapes(null).some((s) => s.kind === 'text' && s.text === '?'));
+  assert.equal(emblem.EMBLEM_COLORS.length, ranks.TIERS.length);
+});
 
 /** Marks the last exercise of a test workout with how it felt. */
 const felt = (w, effort) => ({ ...w, exercises: w.exercises.map((e) => ({ ...e, effort })) });

@@ -86,14 +86,15 @@ export interface Tier {
 
 /** An average regular lifter scores about 255, which is high Gold. */
 export const TIERS: Tier[] = [
-  { name: 'Copper', color: '#C4673A', from: 0 },
-  { name: 'Bronze', color: '#D19A55', from: 110 },
-  { name: 'Silver', color: '#B4BFCC', from: 160 },
-  { name: 'Gold', color: '#F2C14B', from: 215 },
+  // Colours match the emblems (src/emblem.ts), lightened where needed to read as text.
+  { name: 'Copper', color: '#E5483F', from: 0 },
+  { name: 'Bronze', color: '#D98F4E', from: 110 },
+  { name: 'Silver', color: '#C2C6CC', from: 160 },
+  { name: 'Gold', color: '#F2C42F', from: 215 },
   { name: 'Platinum', color: '#4FD0D6', from: 265 },
-  { name: 'Emerald', color: '#3FCF7F', from: 315 },
-  { name: 'Diamond', color: '#8FA8FF', from: 365 },
-  { name: 'Champion', color: '#FF4F6D', from: 430 },
+  { name: 'Emerald', color: '#36CF7F', from: 315 },
+  { name: 'Diamond', color: '#A98BFF', from: 365 },
+  { name: 'Champion', color: '#F0478F', from: 430 },
 ];
 
 const DIVISIONS = ['V', 'IV', 'III', 'II', 'I'];
