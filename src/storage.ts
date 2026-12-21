@@ -4,6 +4,7 @@ import { Platform } from 'react-native';
 import { readCustomExercises } from './backup';
 import type { Exercise } from './exercises';
 import { type Program, readProgram } from './program';
+import { readSettings, type Settings } from './settings';
 import type { BodyweightEntry, Profile, Workout } from './types';
 
 const KEYS = {
@@ -13,6 +14,7 @@ const KEYS = {
   bodyweights: 'liftrank.bodyweights',
   customExercises: 'liftrank.customExercises',
   program: 'liftrank.program',
+  settings: 'liftrank.settings',
 } as const;
 
 const API_KEY_NAME = 'liftrank.anthropic-api-key';
@@ -42,13 +44,14 @@ async function write(key: string, value: unknown): Promise<void> {
 }
 
 export async function loadAll() {
-  const [profile, workouts, draft, bodyweights, customExercises, program] = await Promise.all([
+  const [profile, workouts, draft, bodyweights, customExercises, program, settings] = await Promise.all([
     read<Profile>(KEYS.profile),
     read<Workout[]>(KEYS.workouts),
     read<Draft>(KEYS.draft),
     read<BodyweightEntry[]>(KEYS.bodyweights),
     read<unknown>(KEYS.customExercises),
     read<unknown>(KEYS.program),
+    read<unknown>(KEYS.settings),
   ]);
   return {
     profile,
@@ -57,7 +60,16 @@ export async function loadAll() {
     bodyweights: bodyweights ?? [],
     customExercises: readCustomExercises(customExercises),
     program: readProgram(program),
+    settings: readSettings(settings),
   };
+}
+
+export const saveSettings = (settings: Settings) => write(KEYS.settings, settings);
+
+/** Removes everything the app keeps on the phone, the API key included. */
+export async function deleteEverything(): Promise<void> {
+  await AsyncStorage.multiRemove(Object.values(KEYS));
+  await saveApiKey(null);
 }
 
 export const saveProgram = (program: Program | null) => write(KEYS.program, program);

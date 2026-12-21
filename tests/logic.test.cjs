@@ -15,6 +15,8 @@ const warmup = require('../.test-build/warmup.js');
 const exercises = require('../.test-build/exercises.js');
 const program = require('../.test-build/program.js');
 const recap = require('../.test-build/recap.js');
+const settings = require('../.test-build/settings.js');
+const coachChat = require('../.test-build/coachChat.js');
 
 /** Marks the last exercise of a test workout with how it felt. */
 const felt = (w, effort) => ({ ...w, exercises: w.exercises.map((e) => ({ ...e, effort })) });
@@ -209,8 +211,9 @@ test('plates: standard loads, the empty bar, and odd weights', () => {
 });
 
 test('rest: longer for heavy lifts, clock format', () => {
+  // Barbell lifts get the longer rest from Settings, everything else the shorter one.
   assert.equal(rest.restSecondsFor('squat'), 180);
-  assert.equal(rest.restSecondsFor('bench'), 150);
+  assert.equal(rest.restSecondsFor('bench'), 180);
   assert.equal(rest.restSecondsFor('lateral-raise'), 90);
   assert.equal(rest.formatClock(90), '1:30');
   assert.equal(rest.formatClock(4.2), '0:05');
@@ -318,7 +321,10 @@ test('warm-ups: ramp up from the empty bar and never count as working sets', () 
   const sets = warmup.warmupSets(lb(225), exercises.getExercise('bench'), 'lb');
   assert.deepEqual(sets.map((s) => [inLb(s.weightKg), s.reps]), [[45, 10], [90, 5], [135, 3], [180, 2]]);
   assert.ok(sets.every((s) => s.warmup && !s.done));
-  assert.deepEqual(warmup.warmupSets(lb(55), exercises.getExercise('bench'), 'lb'), []);
+  // Too light for a ramp: just the empty bar, and nothing at all when the work is the empty bar.
+  assert.deepEqual(warmup.warmupSets(lb(55), exercises.getExercise('bench'), 'lb').map((s) => inLb(s.weightKg)), [45]);
+  assert.deepEqual(warmup.warmupSets(lb(45), exercises.getExercise('bench'), 'lb'), []);
+  assert.deepEqual(warmup.warmupSets(lb(10), exercises.getExercise('db-curl'), 'lb').map((s) => inLb(s.weightKg)), [5]);
   assert.deepEqual(warmup.warmupSets(lb(40), exercises.getExercise('db-curl'), 'lb').map((s) => inLb(s.weightKg)), [20, 30]);
   assert.deepEqual(warmup.warmupSets(0, exercises.getExercise('pull-up'), 'lb'), []);
 
@@ -369,6 +375,53 @@ test('muscle balance: working sets per group this week and the 4 weeks before', 
   assert.deepEqual(of('Chest'), { group: 'Chest', thisWeek: 3, average: 0 });
   assert.deepEqual(of('Legs'), { group: 'Legs', thisWeek: 1, average: 0.5 });
   assert.equal(balance.length, 6);
+});
+
+test('settings: small plates halve the step, the bar and plates follow the lifter', () => {
+  try {
+    settings.applySettings({ ...settings.DEFAULT_SETTINGS, smallSteps: true, bar: { lb: 35, kg: 20 }, plates: { lb: [25, 10, 2.5], kg: [20] } });
+    assert.equal(units.plateStep('lb'), 2.5);
+    assert.equal(inLb(units.roundToPlates(lb(137.4), 'lb')), 137.5);
+    assert.equal(inLb(progression.suggestNext([workout('bench', daysAgo(3), [135, 5, 5])], 'bench', 'lb').weightKg), 137.5);
+    assert.deepEqual(plates.platesPerSide(lb(105), 'lb'), { perSide: [25, 10], leftover: 0 });
+    assert.equal(rest.restSecondsFor('bench'), settings.DEFAULT_SETTINGS.restBig);
+  } finally {
+    settings.applySettings(settings.DEFAULT_SETTINGS);
+  }
+  assert.equal(units.plateStep('lb'), 5);
+
+  // Anything odd in stored settings falls back to the default.
+  const read = settings.readSettings({ smallSteps: 'yes', bar: { lb: 50 }, plates: { lb: [45, 7] }, restBig: 240, haptics: false });
+  assert.equal(read.smallSteps, false);
+  assert.equal(read.bar.lb, 45);
+  assert.deepEqual(read.plates.lb, [45]);
+  assert.equal(read.restBig, 240);
+  assert.equal(read.haptics, false);
+  assert.deepEqual(settings.readSettings(null), settings.DEFAULT_SETTINGS);
+
+  // Auto warm-ups go on the first barbell lift that has a weight, once.
+  const planned = [
+    { exerciseId: 'pull-up', sets: [{ weightKg: 0, reps: 8, done: false }] },
+    { exerciseId: 'squat', sets: [{ weightKg: lb(225), reps: 5, done: false }] },
+    { exerciseId: 'bench', sets: [{ weightKg: lb(185), reps: 5, done: false }] },
+  ];
+  const warmed = warmup.withAutoWarmups(planned, 'lb');
+  assert.ok(warmed[1].sets[0].warmup);
+  assert.equal(warmed[2].sets.length, 1);
+  assert.deepEqual(warmup.withAutoWarmups(warmed, 'lb')[2], warmed[2]);
+});
+
+test('ask coach: each question carries the latest sets, and earlier turns replay unchanged', () => {
+  const now = workout('bench', daysAgo(0), [185, 5, 5, true], [185, 5, 5, false]);
+  const before = workout('bench', daysAgo(4), [180, 5, 5], [180, 5, 5]);
+  const snap = JSON.parse(coachChat.workoutSnapshot(now, profile, [before], 'bench'));
+  assert.equal(snap.asking_about, 'Bench Press');
+  assert.match(snap.workout_so_far[0].sets, /^185x5 done, 185x5$/);
+  assert.equal(snap.recent_history[0].last_sessions[0].sets, '180x5 done, 180x5 done');
+  const turn = coachChat.questionTurn('  Is my grip ok? ', '{}');
+  assert.equal(turn.role, 'user');
+  assert.ok(turn.content.endsWith('\n\nIs my grip ok?'));
+  assert.equal(coachChat.suggestedQuestions('bench').length, 3);
 });
 
 test('programs: the AI answer is cleaned, ordered and checked', () => {

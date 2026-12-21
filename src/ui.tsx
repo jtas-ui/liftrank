@@ -101,13 +101,23 @@ export function ConfirmButton({ label, confirmLabel, onConfirm }: {
   );
 }
 
-export function Chip({ label, selected, onPress }: { label: string; selected?: boolean; onPress: () => void }) {
+export function Chip({ label, selected, disabled, hint, onPress }: {
+  label: string;
+  selected?: boolean;
+  /** Greyed out but still shown, so the option stays easy to find. */
+  disabled?: boolean;
+  /** Read out by VoiceOver, for example why the chip is greyed out. */
+  hint?: string;
+  onPress: () => void;
+}) {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={{ selected: !!selected }}
+      accessibilityState={{ selected: !!selected, disabled: !!disabled }}
+      accessibilityHint={disabled ? hint : undefined}
+      disabled={disabled}
       onPress={onPress}
-      style={[styles.chip, selected && { backgroundColor: colors.text }]}
+      style={[styles.chip, selected && { backgroundColor: colors.text }, disabled && { opacity: 0.4 }]}
     >
       <Text style={[styles.chipText, selected && { color: colors.bg }]}>{label}</Text>
     </Pressable>

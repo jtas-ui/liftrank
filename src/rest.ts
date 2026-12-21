@@ -1,11 +1,10 @@
 import { getExercise } from './exercises';
+import { settings } from './settings';
 
-/** Heavy compound lifts get longer rest than smaller exercises. */
+/** Barbell lifts get the longer rest from Settings, everything else the shorter one. */
 export function restSecondsFor(exerciseId: string): number {
-  const exercise = getExercise(exerciseId);
-  if (exercise.bigJumps) return 180;
-  if (exercise.equipment === 'barbell') return 150;
-  return 90;
+  const { restBig, restOther } = settings();
+  return getExercise(exerciseId).equipment === 'barbell' ? restBig : restOther;
 }
 
 export function formatClock(totalSeconds: number): string {

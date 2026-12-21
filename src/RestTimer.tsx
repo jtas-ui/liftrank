@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, Vibration, View } from 'react-native';
 import { formatClock } from './rest';
+import { settings } from './settings';
 import { colors } from './ui';
 
 export interface RestState {
@@ -26,7 +27,7 @@ export function RestTimerBar({ rest, onAdd, onSkip, onDone }: {
 
   useEffect(() => {
     if (!over) return;
-    Vibration.vibrate([0, 400, 200, 400]);
+    if (settings().restVibrate) Vibration.vibrate([0, 400, 200, 400]);
     const timer = setTimeout(onDone, 5000);
     return () => clearTimeout(timer);
   }, [over]);

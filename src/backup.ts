@@ -1,5 +1,6 @@
 import { type Exercise, isBuiltInExercise, readCustomExercise } from './exercises';
 import { type Program, readProgram } from './program';
+import { readSettings, type Settings } from './settings';
 import { readRecap } from './recap';
 import type { BodyweightEntry, Effort, LoggedExercise, Profile, SetEntry, Workout } from './types';
 
@@ -13,6 +14,7 @@ export interface BackupData {
   bodyweights: BodyweightEntry[];
   customExercises: Exercise[];
   program: Program | null;
+  settings?: Settings;
 }
 
 /** The API key is deliberately left out: a backup file can end up anywhere. */
@@ -110,5 +112,7 @@ export function readBackup(text: string): RestoreResult {
     .filter((e: any) => e && isDate(e.date) && isNumber(e.weightKg))
     .map((e: any) => ({ date: e.date, weightKg: e.weightKg }));
   const program = readProgram(raw.program);
-  return { profile, workouts, bodyweights, customExercises, program, skipped: rawWorkouts.length - workouts.length };
+  // Older backups have no settings; restoring one keeps the defaults.
+  const settings = readSettings(raw.settings);
+  return { profile, workouts, bodyweights, customExercises, program, settings, skipped: rawWorkouts.length - workouts.length };
 }

@@ -1,4 +1,5 @@
 import type { Exercise } from './exercises';
+import { settings } from './settings';
 import type { Unit } from './types';
 
 const LB_PER_KG = 2.2046226218;
@@ -20,9 +21,9 @@ export function formatWeight(kg: number, unit: Unit): string {
   return `${formatNumber(toUnit(kg, unit))} ${unit}`;
 }
 
-/** Smallest step that can normally be loaded in a gym, in the display unit. */
+/** Smallest step the lifter can load, in the display unit: 5 lb or 2.5 kg, or half that with small plates. */
 export function plateStep(unit: Unit): number {
-  return unit === 'lb' ? 5 : 2.5;
+  return (unit === 'lb' ? 5 : 2.5) / (settings().smallSteps ? 2 : 1);
 }
 
 export function progressionStep(exercise: Exercise, unit: Unit): number {

@@ -170,8 +170,62 @@ export async function askClaude<T>({ system, prompt, schema, apiKey, isWeb }: {
   apiKey: string;
   isWeb: boolean;
 }): Promise<T> {
+  const body = await postMessages(
+    {
+      max_tokens: 16000,
+      output_config: { effort: 'medium', format: { type: 'json_schema', schema } },
+      system,
+      messages: [{ role: 'user', content: prompt }],
+    },
+    apiKey,
+    isWeb,
+  );
+  if (body.stop_reason !== 'end_turn') throw new Error('The AI answer was cut off. Try a simpler request.');
+  const text = body.content?.find((block: { type: string }) => block.type === 'text')?.text;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error('The AI sent back something unreadable. Try again.');
+  }
+}
+
+/** One message of a chat, as the API wants it back on the next turn. */
+export interface ChatTurn {
+  role: 'user' | 'assistant';
+  /** Exactly what was sent or received, so earlier turns replay unchanged. */
+  content: any;
+}
+
+/**
+ * A plain-text chat turn. Returns the reply's text and the full reply content, which must go back
+ * unchanged with the next question: the conversation only ever grows at the end.
+ */
+export async function chat({ system, turns, apiKey, isWeb }: {
+  system: string;
+  turns: ChatTurn[];
+  apiKey: string;
+  isWeb: boolean;
+}): Promise<{ text: string; content: any[] }> {
+  const body = await postMessages(
+    { max_tokens: 4000, output_config: { effort: 'low' }, system, messages: turns },
+    apiKey,
+    isWeb,
+    60_000,
+  );
+  const content: any[] = Array.isArray(body.content) ? body.content : [];
+  const text = content
+    .filter((block) => block.type === 'text')
+    .map((block) => block.text)
+    .join('\n')
+    .trim();
+  if (!text) throw new Error('The coach had nothing to say. Try asking another way.');
+  return { text: body.stop_reason === 'max_tokens' ? `${text}…` : text, content };
+}
+
+/** Sends one Messages API request and returns the parsed body, or throws a message fit for the user. */
+async function postMessages(payload: object, apiKey: string, isWeb: boolean, timeoutMs = TIMEOUT_MS): Promise<any> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   let status: number;
   let ok: boolean;
   let body: any;
@@ -186,13 +240,7 @@ export async function askClaude<T>({ system, prompt, schema, apiKey, isWeb }: {
         // Only needed for the browser preview used during development.
         ...(isWeb ? { 'anthropic-dangerous-direct-browser-access': 'true' } : {}),
       },
-      body: JSON.stringify({
-        model: MODEL,
-        max_tokens: 16000,
-        output_config: { effort: 'medium', format: { type: 'json_schema', schema } },
-        system,
-        messages: [{ role: 'user', content: prompt }],
-      }),
+      body: JSON.stringify({ model: MODEL, ...payload }),
     });
     status = response.status;
     ok = response.ok;
@@ -207,14 +255,8 @@ export async function askClaude<T>({ system, prompt, schema, apiKey, isWeb }: {
 
   if (!ok) throw new Error(messageForStatus(status, body?.error?.message ?? 'unknown error'));
   if (body?.stop_reason === 'refusal') throw new Error('The AI declined that request. Try rewording it.');
-  if (body?.stop_reason !== 'end_turn') throw new Error('The AI answer was cut off. Try a simpler request.');
-
-  const text = body.content?.find((block: { type: string }) => block.type === 'text')?.text;
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    throw new Error('The AI sent back something unreadable. Try again.');
-  }
+  if (!body) throw new Error('The AI sent back something unreadable. Try again.');
+  return body;
 }
 
 /** The lifter, in the shape every prompt uses. */

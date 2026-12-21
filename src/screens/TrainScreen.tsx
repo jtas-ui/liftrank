@@ -13,8 +13,10 @@ import {
   makeCustomExercise,
   type MuscleGroup,
 } from '../exercises';
+import { AskCoachSheet } from '../AskCoach';
+import type { CoachMessage } from '../coachChat';
 import { generateProgram } from '../coach';
-import { BAR, platesPerSide } from '../plates';
+import { barWeight, platesPerSide } from '../plates';
 import { nextSession, type Program, sessionExercises } from '../program';
 import { plannedExercise } from '../progression';
 import type { Draft } from '../storage';
@@ -41,6 +43,9 @@ interface Props {
   onProgram: (program: Program | null) => void;
   /** Asks the AI coach for a recap of a saved workout and stores it. */
   onRecap: (workoutId: string) => Promise<void>;
+  /** The Ask coach chat for the workout in progress. */
+  coachMessages: CoachMessage[];
+  onCoachMessages: (messages: CoachMessage[]) => void;
 }
 
 const PROGRAM_IDEAS = [
@@ -357,8 +362,22 @@ function HistoryCard({ workout, profile, onDelete, onRepeat, onRecap }: {
   );
 }
 
-function ActiveWorkout({ draft, profile, workouts, onDraft, onFinish, onSetDone, onCreateExercise }: Props & { draft: Draft }) {
+function ActiveWorkout({
+  draft,
+  profile,
+  workouts,
+  apiKey,
+  onDraft,
+  onFinish,
+  onSetDone,
+  onCreateExercise,
+  onOpenProfile,
+  coachMessages,
+  onCoachMessages,
+}: Props & { draft: Draft }) {
   const [picking, setPicking] = useState(false);
+  /** Undefined while closed; null when asking about the whole workout. */
+  const [askingAbout, setAskingAbout] = useState<string | null | undefined>(undefined);
   const { workout } = draft;
   const doneCount = workout.exercises.reduce((n, e) => n + e.sets.filter((s) => s.done && !s.warmup).length, 0);
 
@@ -376,7 +395,16 @@ function ActiveWorkout({ draft, profile, workouts, onDraft, onFinish, onSetDone,
 
   return (
     <>
-      <Title>{workout.title}</Title>
+      <View style={styles.titleRow}>
+        <View style={{ flex: 1 }}>
+          <Title>{workout.title}</Title>
+        </View>
+        <Chip
+          label={coachMessages.length ? `Ask coach (${coachMessages.length / 2})` : 'Ask coach'}
+          onPress={() => (apiKey ? setAskingAbout(null) : onOpenProfile())}
+        />
+      </View>
+      {!apiKey && <Body muted>Ask coach needs your API key. Add it in Settings.</Body>}
       {draft.summary && <Body muted>{draft.summary}</Body>}
       {workout.exercises.map((exercise, i) => (
         <ExerciseCard
@@ -386,8 +414,22 @@ function ActiveWorkout({ draft, profile, workouts, onDraft, onFinish, onSetDone,
           onChange={(sets) => updateExercise(i, { sets })}
           onEffort={(effort) => updateExercise(i, { effort })}
           onSetDone={() => onSetDone(exercise.exerciseId)}
+          onAsk={apiKey ? () => setAskingAbout(exercise.exerciseId) : null}
         />
       ))}
+      {apiKey && (
+        <AskCoachSheet
+          visible={askingAbout !== undefined}
+          focusId={askingAbout ?? null}
+          workout={workout}
+          profile={profile}
+          history={workouts}
+          apiKey={apiKey}
+          messages={coachMessages}
+          onMessages={onCoachMessages}
+          onClose={() => setAskingAbout(undefined)}
+        />
+      )}
       <Button kind="secondary" label="Add exercise" onPress={() => setPicking(true)} />
       <Button label="Finish workout" disabled={doneCount === 0} onPress={onFinish} />
       {doneCount === 0 && <Body muted>Tick off at least one set to finish.</Body>}
@@ -458,12 +500,14 @@ function CreateExercise({ onCreate }: { onCreate: (exercise: Exercise) => void }
   );
 }
 
-function ExerciseCard({ exercise, profile, onChange, onEffort, onSetDone }: {
+function ExerciseCard({ exercise, profile, onChange, onEffort, onSetDone, onAsk }: {
   exercise: LoggedExercise;
   profile: Profile;
   onChange: (sets: SetEntry[]) => void;
   onEffort: (effort: Effort | undefined) => void;
   onSetDone: () => void;
+  /** Opens Ask coach about this exercise; null without an API key. */
+  onAsk: (() => void) | null;
 }) {
   const info = getExercise(exercise.exerciseId);
   const { sets } = exercise;
@@ -540,18 +584,27 @@ function ExerciseCard({ exercise, profile, onChange, onEffort, onSetDone }: {
         );
       })}
       {showPlates && <PlateLine weightKg={heaviest} profile={profile} />}
+      {!hasWarmups && heaviest <= 0 && info.equipment !== 'bodyweight' && (
+        <Body muted>Enter your working weight to get warm-up sets.</Body>
+      )}
       <View style={styles.wrap}>
         <Chip label="Add set" onPress={() => onChange([...sets, { ...sets[sets.length - 1], warmup: undefined, done: false }])} />
         <Chip
           label={working > 1 || sets[sets.length - 1].warmup ? 'Remove set' : 'Remove exercise'}
           onPress={() => onChange(sets.slice(0, -1))}
         />
-        {suggestedWarmups.length > 0 && (
-          <Chip label="Add warm-up" onPress={() => onChange([...suggestedWarmups, ...sets])} />
+        {info.equipment !== 'bodyweight' && !hasWarmups && (
+          <Chip
+            label="Add warm-up"
+            disabled={suggestedWarmups.length === 0}
+            hint={heaviest > 0 ? 'Already about as light as it gets' : 'Enter your working weight first'}
+            onPress={() => onChange([...suggestedWarmups, ...sets])}
+          />
         )}
         {info.equipment === 'barbell' && heaviest > 0 && (
           <Chip label="Plates" selected={showPlates} onPress={() => setShowPlates(!showPlates)} />
         )}
+        {onAsk && <Chip label="Ask about this" onPress={onAsk} />}
       </View>
       {workingDone && (
         <View style={styles.effort} accessibilityRole="radiogroup" accessibilityLabel="How hard was that?">
@@ -580,15 +633,16 @@ function PlateLine({ weightKg, profile }: { weightKg: number; profile: Profile }
   return (
     <View style={styles.plates}>
       <Body>
-        {total} {unit} with a {BAR[unit]} {unit} bar. Each side: {load.perSide.map(formatNumber).join(' + ')}
+        {total} {unit} with a {barWeight(unit)} {unit} bar. Each side: {load.perSide.map(formatNumber).join(' + ')}
       </Body>
-      {load.leftover > 0 && <Body muted>That leaves {formatNumber(load.leftover)} {unit} per side that plates can't make.</Body>}
+      {load.leftover > 0 && <Body muted>That leaves {formatNumber(load.leftover)} {unit} per side that your plates can't make.</Body>}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   plates: { backgroundColor: colors.raised, borderRadius: 10, padding: 12, gap: 4 },
   effort: { gap: 8, borderTopWidth: 1, borderTopColor: colors.line, paddingTop: 12 },
   track: { height: 8, borderRadius: 4, backgroundColor: colors.raised, overflow: 'hidden' },

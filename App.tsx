@@ -9,7 +9,7 @@ import { Confetti } from './src/Confetti';
 import { isDemoWorkout, makeDemoWorkouts } from './src/demo';
 import { type Exercise, getExercise, setCustomExercises } from './src/exercises';
 import { generateRecap } from './src/coach';
-import { computeProgress, gainsFrom, type Gains, type PersonalRecord, recordsByWorkout } from './src/gamify';
+import { computeProgress, gainsFrom, type Gains, recordsByWorkout, recordText } from './src/gamify';
 import type { Program } from './src/program';
 import { celebrate, tap } from './src/haptics';
 import { computeStanding, type Standing } from './src/ranks';
@@ -21,6 +21,10 @@ import { ProfileScreen } from './src/screens/ProfileScreen';
 import { ProgressScreen } from './src/screens/ProgressScreen';
 import { RankScreen } from './src/screens/RankScreen';
 import { RecapView, TrainScreen } from './src/screens/TrainScreen';
+import { SettingsScreen } from './src/screens/SettingsScreen';
+import { applySettings, DEFAULT_SETTINGS, type Settings } from './src/settings';
+import { withAutoWarmups } from './src/warmup';
+import type { CoachMessage } from './src/coachChat';
 import * as storage from './src/storage';
 import type { BodyweightEntry, Profile, Unit, Workout, WorkoutRecap } from './src/types';
 import { Body, Button, colors } from './src/ui';
@@ -50,10 +54,16 @@ export default function App() {
   const [rest, setRest] = useState<RestState | null>(null);
   const [customList, setCustomList] = useState<Exercise[]>([]);
   const [program, setProgram] = useState<Program | null>(null);
+  const [appSettings, setAppSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  /** The Ask coach chat, which only lasts for the workout it belongs to. */
+  const [coachChat, setCoachChat] = useState<{ workoutId: string; messages: CoachMessage[] } | null>(null);
 
   useEffect(() => {
     (async () => {
       const data = await storage.loadAll();
+      applySettings(data.settings);
+      setAppSettings(data.settings);
       setProfile(data.profile);
       setWorkouts(data.workouts);
       setDraft(data.draft);
@@ -78,8 +88,38 @@ export default function App() {
     save.then(() => setSaveFailed(false)).catch(() => setSaveFailed(true));
   };
   const changeDraft = (next: storage.Draft | null) => {
+    // A brand-new workout gets warm-ups on its first barbell lift when that setting is on.
+    if (!draft && next && profile && appSettings.autoWarmups) {
+      next = { ...next, workout: { ...next.workout, exercises: withAutoWarmups(next.workout.exercises, profile.unit) } };
+    }
     setDraft(next);
     persist(storage.saveDraft(next));
+  };
+  const changeSettings = (next: Settings) => {
+    applySettings(next);
+    setAppSettings(next);
+    persist(storage.saveSettings(next));
+  };
+  const openSettings = () => {
+    setTab('Profile');
+    setSettingsOpen(true);
+  };
+  const deleteEverything = async () => {
+    await storage.deleteEverything();
+    stopRest();
+    applySettings(DEFAULT_SETTINGS);
+    setCustomExercises([]);
+    setAppSettings(DEFAULT_SETTINGS);
+    setCustomList([]);
+    setProgram(null);
+    setBodyweights([]);
+    setWorkouts([]);
+    setDraft(null);
+    setCoachChat(null);
+    setApiKey(null);
+    setSettingsOpen(false);
+    setTab('Rank');
+    setProfile(null);
   };
   const changeWorkouts = (next: Workout[]) => {
     setWorkouts(next);
@@ -156,7 +196,9 @@ export default function App() {
 
   const exportBackup = async () => {
     if (!profile) return;
-    await shareBackupFile(makeBackup({ profile, workouts, bodyweights, customExercises: customList, program }));
+    await shareBackupFile(
+      makeBackup({ profile, workouts, bodyweights, customExercises: customList, program, settings: appSettings }),
+    );
   };
   const restoreBackup = async (): Promise<string | null> => {
     const text = await pickBackupFile();
@@ -169,8 +211,12 @@ export default function App() {
     setWorkouts(data.workouts);
     setBodyweights(data.bodyweights);
     setProgram(data.program);
+    const restored = data.settings ?? DEFAULT_SETTINGS;
+    applySettings(restored);
+    setAppSettings(restored);
     setDraft(null);
     await Promise.all([
+      storage.saveSettings(restored),
       storage.saveCustomExercises(data.customExercises),
       storage.saveProgram(data.program),
       storage.saveProfile(data.profile),
@@ -227,33 +273,44 @@ export default function App() {
         >
           {saveFailed && <Body>Your data could not be saved or loaded. Restart the app before logging more.</Body>}
           {hasSampleData && tab !== 'Profile' && (
-            <Pressable accessibilityRole="button" onPress={() => setTab('Profile')} style={styles.sampleBanner}>
-              <Text style={styles.sampleText}>Showing sample workouts. Remove them in Profile.</Text>
+            <Pressable accessibilityRole="button" onPress={openSettings} style={styles.sampleBanner}>
+              <Text style={styles.sampleText}>Showing sample workouts. Remove them in Settings.</Text>
             </Pressable>
           )}
-          {!profile || !standing || tab === 'Profile' ? (
-            <ProfileScreen
-              key={profile ? 'edit' : 'setup'}
-              profile={profile}
+          {profile && standing && tab === 'Profile' && settingsOpen ? (
+            <SettingsScreen
+              unit={profile.unit}
+              settings={appSettings}
+              onSettings={changeSettings}
+              onUnit={(unit) => changeProfile({ ...profile, unit })}
               hasApiKey={!!apiKey}
-              onSave={changeProfile}
+              onSaveApiKey={async (key) => {
+                await storage.saveApiKey(key);
+                setApiKey(key);
+              }}
               workoutCount={workouts.filter((w) => !isDemoWorkout(w)).length}
               onExport={exportBackup}
               onRestore={restoreBackup}
               customExercises={customList}
               workouts={workouts}
               onRemoveCustomExercise={(id) => changeCustomExercises(customList.filter((e) => e.id !== id))}
-              onSaveApiKey={async (key) => {
-                await storage.saveApiKey(key);
-                setApiKey(key);
-              }}
               hasSampleData={hasSampleData}
               onLoadSampleData={() => {
-                if (!profile) return;
                 changeWorkouts([...makeDemoWorkouts(profile), ...workouts]);
+                setSettingsOpen(false);
                 setTab('Rank');
               }}
               onRemoveSampleData={() => changeWorkouts(workouts.filter((w) => !isDemoWorkout(w)))}
+              onDeleteAll={deleteEverything}
+              onBack={() => setSettingsOpen(false)}
+            />
+          ) : !profile || !standing || tab === 'Profile' ? (
+            <ProfileScreen
+              key={profile ? 'edit' : 'setup'}
+              profile={profile}
+              onSave={changeProfile}
+              onRestore={restoreBackup}
+              onOpenSettings={() => setSettingsOpen(true)}
             />
           ) : tab === 'Rank' ? (
             <RankScreen standing={standing} progress={progress!} unit={profile.unit} onTrain={() => setTab('Train')} />
@@ -266,14 +323,16 @@ export default function App() {
               onDraft={changeDraft}
               onFinish={finishWorkout}
               onDelete={(id) => changeWorkouts(workouts.filter((w) => w.id !== id))}
-              onOpenProfile={() => setTab('Profile')}
+              onOpenProfile={openSettings}
               onCreateExercise={(exercise) => changeCustomExercises([...customList, exercise])}
               program={program}
               onProgram={changeProgram}
               onRecap={requestRecap}
+              coachMessages={coachChat && draft && coachChat.workoutId === draft.workout.id ? coachChat.messages : []}
+              onCoachMessages={(messages) => draft && setCoachChat({ workoutId: draft.workout.id, messages })}
               onSetDone={(exerciseId) => {
                 tap();
-                startRest(restSecondsFor(exerciseId));
+                if (appSettings.restTimer) startRest(restSecondsFor(exerciseId));
               }}
             />
           ) : (
@@ -296,7 +355,10 @@ export default function App() {
                 key={name}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: tab === name }}
-                onPress={() => setTab(name)}
+                onPress={() => {
+                  setTab(name);
+                  setSettingsOpen(false);
+                }}
                 style={styles.tab}
               >
                 <View style={[styles.tabMark, tab === name && { backgroundColor: colors.accent }]} />
@@ -314,6 +376,8 @@ export default function App() {
           result={result}
           recap={workouts.find((w) => w.id === result.workoutId)?.recap}
           onRecap={apiKey ? () => requestRecap(result.workoutId) : null}
+          autoRecap={appSettings.autoRecap}
+          confetti={appSettings.confetti}
           onClose={() => {
             setResult(null);
             setTab('Rank');
@@ -324,19 +388,13 @@ export default function App() {
   );
 }
 
-function recordText(record: PersonalRecord, unit: Unit): string {
-  const name = getExercise(record.exerciseId).name;
-  if (record.kind === 'reps') return `${name}: ${record.value} reps (was ${record.previous})`;
-  if (record.kind === 'weight') {
-    return `${name}: ${formatWeight(record.value, unit)} × ${record.reps} (was ${formatNumber(toUnit(record.previous, unit))})`;
-  }
-  return `${name}: est. max ${formatWeight(record.value, unit)} (was ${formatNumber(toUnit(record.previous, unit))})`;
-}
 
-function ResultModal({ result, recap, onRecap, onClose }: {
+function ResultModal({ result, recap, onRecap, autoRecap, confetti, onClose }: {
   result: Result;
   recap?: WorkoutRecap;
   onRecap: (() => Promise<void>) | null;
+  autoRecap: boolean;
+  confetti: boolean;
   onClose: () => void;
 }) {
   const before = result.before.overall?.rank ?? null;
@@ -397,11 +455,11 @@ function ResultModal({ result, recap, onRecap, onClose }: {
             </Section>
           )}
           <View style={{ alignSelf: 'stretch', gap: 8 }}>
-            <RecapView recap={recap} onRequest={onRecap} auto />
+            <RecapView recap={recap} onRequest={onRecap} auto={autoRecap} />
             <Button label="Continue" onPress={onClose} />
           </View>
         </ScrollView>
-        {party && <Confetti />}
+        {party && confetti && <Confetti />}
       </View>
     </Modal>
   );

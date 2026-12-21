@@ -1,6 +1,7 @@
 import { getExercise, GROUPS, type MuscleGroup } from './exercises';
 import { computeStanding, estimateOneRepMax, RANKED_LIFTS, TIERS } from './ranks';
 import type { Profile, SetEntry, Unit, Workout } from './types';
+import { formatNumber, formatWeight, toUnit } from './units';
 
 /**
  * Everything here is worked out from the workout log, so nothing extra is stored: deleting or
@@ -25,6 +26,16 @@ export interface PersonalRecord {
   previous: number;
   /** For weight records: the reps done at that weight. */
   reps?: number;
+}
+
+/** "Bench Press: 245 lb × 5 (was 235)" */
+export function recordText(record: PersonalRecord, unit: Unit): string {
+  const name = getExercise(record.exerciseId).name;
+  if (record.kind === 'reps') return `${name}: ${record.value} reps (was ${record.previous})`;
+  if (record.kind === 'weight') {
+    return `${name}: ${formatWeight(record.value, unit)} × ${record.reps} (was ${formatNumber(toUnit(record.previous, unit))})`;
+  }
+  return `${name}: est. max ${formatWeight(record.value, unit)} (was ${formatNumber(toUnit(record.previous, unit))})`;
 }
 
 interface Bests {
